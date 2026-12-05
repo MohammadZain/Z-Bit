@@ -1,0 +1,4330 @@
+using System.ComponentModel;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+
+namespace Z_Bit;
+
+public partial class Form1 : Form
+{
+    private static readonly Color PanelColor = Color.FromArgb(45, 45, 61);
+    private static readonly Color ButtonColor = Color.FromArgb(39, 39, 53);
+    private static readonly Font ToolbarIconFont = new("Segoe UI Symbol", 12, FontStyle.Regular);
+    private readonly List<PixelProject> projects = [];
+    private readonly List<PixelProject> recentProjects = [];
+    private readonly List<RecentProjectEntry> savedRecentProjects = [];
+    private readonly RecentProjectStore recentStore;
+    private readonly RecoveryStore recoveryStore;
+    private readonly PaletteStore paletteStore;
+    private readonly WorkspacePreferencesStore workspacePreferencesStore;
+    private readonly List<Color> paletteColors = CreateDefaultPalette();
+    private readonly System.Windows.Forms.Timer autosaveTimer = new() { Interval = 120_000 };
+    private readonly Dictionary<PixelProject, Guid> recoveryIds = [];
+    private readonly HashSet<PixelProject> autosaveFailures = [];
+    private WorkspacePreferences? workspacePreferences;
+    private bool recentStoreAvailable = true;
+    private bool recoveryStoreAvailable = true;
+    private bool paletteStoreAvailable = true;
+    private bool workspacePreferencesAvailable = true;
+    private EditorCanvas? activeCanvas;
+    private WorkspaceDockManager? activeDockManager;
+    private int nextProjectNumber = 1;
+    private Rectangle lastNormalBounds;
+    private bool lastWindowMaximized;
+
+    public Form1() : this(new RecentProjectStore(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit", "recent-projects.json")),
+        new RecoveryStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zbit", "recovery")),
+        new PaletteStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zbit", "palette.json")))
+    {
+    }
+
+    internal Form1(RecentProjectStore recentStore) : this(recentStore,
+        new RecoveryStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zbit", "recovery")),
+        new PaletteStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zbit", "palette.json")))
+    {
+    }
+
+    internal Form1(RecentProjectStore recentStore, RecoveryStore recoveryStore) : this(recentStore,
+        recoveryStore, new PaletteStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Zbit", "palette.json")))
+    {
+    }
+
+    internal Form1(RecentProjectStore recentStore, RecoveryStore recoveryStore, PaletteStore paletteStore,
+        WorkspacePreferencesStore? preferencesStore = null)
+    {
+        this.recentStore = recentStore;
+        this.recoveryStore = recoveryStore;
+        this.paletteStore = paletteStore;
+        workspacePreferencesStore = preferencesStore ?? new WorkspacePreferencesStore(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit", "workspace.json"));
+        InitializeComponent();
+        BackColor = Color.FromArgb(32, 32, 46);
+        ForeColor = Color.FromArgb(230, 230, 240);
+        using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Z_Bit.Assets.Zbit.ico")
+            ?? throw new InvalidOperationException("The Zbit application icon resource could not be loaded.");
+        using var sourceIcon = new System.Drawing.Icon(iconStream);
+        var appIcon = (Icon)sourceIcon.Clone();
+        Icon = appIcon;
+        Disposed += (_, _) => appIcon.Dispose();
+        Disposed += (_, _) =>
+        {
+            foreach (PixelProject project in projects)
+            {
+                project.Dispose();
+            }
+        };
+        FormClosing += ConfirmClose;
+        Shown += (_, _) =>
+        {
+            try
+            {
+                recoveryStore.StartSession();
+                OfferRecovery(crashedOnly: true);
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                recoveryStoreAvailable = false;
+                MessageBox.Show(this, $"Could not start project recovery. Autosave and recovery are disabled:\n{exception.Message}",
+                    "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            autosaveTimer.Start();
+        };
+        autosaveTimer.Tick += (_, _) => AutosaveProjects();
+        Disposed += (_, _) => autosaveTimer.Dispose();
+        Disposed += (_, _) => recoveryStore.Dispose();
+        FormClosed += (_, _) =>
+        {
+            try { recoveryStore.EndSession(); }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                MessageBox.Show($"Could not mark the recovery session as closed:\n{exception.Message}",
+                    "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        };
+        MinimumSize = new Size(700, 450);
+        try
+        {
+            savedRecentProjects.AddRange(recentStore.Load());
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            recentStoreAvailable = false;
+            MessageBox.Show(this, $"Could not load the recent-project list. It will not be overwritten:\n{exception.Message}",
+                "Recent Projects", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        try
+        {
+            workspacePreferences = workspacePreferencesStore.Load();
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            workspacePreferencesAvailable = false;
+            MessageBox.Show(this, $"Could not load workspace preferences. The default layout will be used:\n{exception.Message}",
+                "Workspace Preferences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        RestoreWindowPreferences();
+        Move += (_, _) => TrackWindowBounds();
+        Resize += (_, _) => TrackWindowBounds();
+        FormClosed += (_, _) => SaveWindowPreferences();
+        try
+        {
+            List<Color>? storedPalette = paletteStore.Load();
+            if (storedPalette is not null)
+            {
+                paletteColors.Clear();
+                paletteColors.AddRange(storedPalette);
+            }
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            paletteStoreAvailable = false;
+            MessageBox.Show(this, $"Could not load the saved palette. It will not be overwritten:\n{exception.Message}",
+                "Color Palette", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        ShowMainMenu();
+    }
+
+    private void RestoreWindowPreferences()
+    {
+        if (workspacePreferences?.Window is WindowPreference window)
+        {
+            Rectangle bounds = window.Bounds;
+            Rectangle workingArea = Screen.AllScreens.FirstOrDefault(screen => screen.WorkingArea.IntersectsWith(bounds))
+                ?.WorkingArea ?? Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 800);
+            int width = Math.Clamp(bounds.Width, Math.Min(MinimumSize.Width, workingArea.Width), workingArea.Width);
+            int height = Math.Clamp(bounds.Height, Math.Min(MinimumSize.Height, workingArea.Height), workingArea.Height);
+            bounds = new Rectangle(Math.Clamp(bounds.X, workingArea.Left, workingArea.Right - width),
+                Math.Clamp(bounds.Y, workingArea.Top, workingArea.Bottom - height), width, height);
+            StartPosition = FormStartPosition.Manual;
+            Bounds = bounds;
+            lastNormalBounds = bounds;
+            lastWindowMaximized = window.Maximized;
+            WindowState = window.Maximized ? FormWindowState.Maximized : FormWindowState.Normal;
+        }
+        else
+        {
+            lastNormalBounds = Bounds;
+        }
+    }
+
+    private void TrackWindowBounds()
+    {
+        if (WindowState == FormWindowState.Minimized) return;
+        lastWindowMaximized = WindowState == FormWindowState.Maximized;
+        if (!lastWindowMaximized && Bounds.Width > 0 && Bounds.Height > 0)
+            lastNormalBounds = Bounds;
+    }
+
+    private void SaveWindowPreferences()
+    {
+        var preferences = workspacePreferences ?? new WorkspacePreferences(1, []);
+        SaveWorkspacePreferences(preferences with { Window = new WindowPreference(lastNormalBounds, lastWindowMaximized) },
+            userInitiated: false);
+    }
+
+    private void ShowMainMenu()
+    {
+        ClearScreen();
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 290));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var sidebar = new Panel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16) };
+        var sidebarLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sidebarLayout.Controls.Add(new Label
+        {
+            Text = "RECENT PROJECTS",
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 16)
+        }, 0, 0);
+
+        var list = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true
+        };
+        var cards = new List<(DateTime LastEdited, Func<Control> Create)>();
+        foreach (RecentProjectEntry entry in savedRecentProjects)
+        {
+            cards.Add((entry.LastEdited, () => CreateSavedProjectCard(entry)));
+        }
+        if (cards.Count == 0)
+        {
+            list.Controls.Add(new Label { Text = "No recent projects yet.", AutoSize = true });
+        }
+        else
+        {
+            foreach (var card in cards.OrderByDescending(card => card.LastEdited))
+            {
+                list.Controls.Add(card.Create());
+            }
+        }
+
+        sidebarLayout.Controls.Add(list, 0, 1);
+        sidebar.Controls.Add(sidebarLayout);
+        layout.Controls.Add(sidebar, 0, 0);
+
+        var center = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        center.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        center.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var welcome = new TableLayoutPanel { AutoSize = true, Anchor = AnchorStyles.None, ColumnCount = 1, RowCount = 4 };
+        using var logoStream = typeof(Form1).Assembly.GetManifestResourceStream("Z_Bit.Assets.ZbitLogo.png")
+            ?? throw new InvalidOperationException("The Zbit logo resource could not be loaded.");
+        using var sourceLogo = Image.FromStream(logoStream);
+        var logoImage = new Bitmap(sourceLogo);
+        var logo = new PictureBox
+        {
+            Image = logoImage,
+            Size = new Size(200, 160),
+            SizeMode = PictureBoxSizeMode.Zoom,
+            Anchor = AnchorStyles.None,
+            AccessibleName = "Zbit logo"
+        };
+        logo.Disposed += (_, _) => logoImage.Dispose();
+        welcome.Controls.Add(logo, 0, 0);
+
+        var createButton = CreateButton("Create New Project");
+        createButton.AutoSize = true;
+        createButton.Padding = new Padding(16, 10, 16, 10);
+        createButton.Anchor = AnchorStyles.None;
+        createButton.Click += (_, _) => CreateProject();
+        welcome.Controls.Add(createButton, 0, 1);
+        var openButton = CreateButton("Open Project...");
+        openButton.AutoSize = true;
+        openButton.Padding = new Padding(12, 6, 12, 6);
+        openButton.Anchor = AnchorStyles.None;
+        openButton.Click += (_, _) => OpenProject();
+        welcome.Controls.Add(openButton, 0, 2);
+        var recoveryButton = CreateButton("Recover Autosaves...");
+        recoveryButton.AutoSize = true;
+        recoveryButton.Padding = new Padding(8, 4, 8, 4);
+        recoveryButton.Anchor = AnchorStyles.None;
+        recoveryButton.Click += (_, _) => OfferRecovery(crashedOnly: false);
+        welcome.Controls.Add(recoveryButton, 0, 3);
+        center.Controls.Add(welcome, 0, 0);
+
+        var updateButton = CreateButton("Check for Updates");
+        updateButton.AutoSize = true;
+        updateButton.Padding = new Padding(8, 4, 8, 4);
+        updateButton.Margin = new Padding(0, 0, 16, 16);
+        updateButton.Anchor = AnchorStyles.Right;
+        updateButton.Click += (_, _) => MessageBox.Show(this,
+            "Update checking is not connected yet.", "Check for Updates",
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
+        center.Controls.Add(updateButton, 0, 1);
+        layout.Controls.Add(center, 1, 0);
+        Controls.Add(layout);
+    }
+
+    private Control CreateSavedProjectCard(RecentProjectEntry entry)
+    {
+        using var stream = new MemoryStream(Convert.FromBase64String(entry.Thumbnail));
+        using var source = (Bitmap)Image.FromStream(stream, true, true);
+        var previewImage = source.Clone(new Rectangle(0, 0, source.Width, source.Height),
+            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var previewProject = new PixelProject(entry.Name, previewImage);
+        var thumbnail = new CanvasPreview(previewProject);
+        thumbnail.Disposed += (_, _) => previewProject.Dispose();
+        return CreateRecentCard(entry.Name,
+            $"{entry.Width} x {entry.Height} pixels\nEdited: {entry.LastEdited:g}\nSaved: {entry.LastSaved:g}",
+            thumbnail,
+            () => OpenProjectPath(entry.Path),
+            () =>
+            {
+                if (!RemoveStoredRecent(entry.Path)) return;
+                ShowMainMenu();
+            },
+            () =>
+            {
+                if (!ConfirmDeleteProject(entry.Name, entry.Path)) return;
+                RemoveStoredRecent(entry.Path);
+                ShowMainMenu();
+            });
+    }
+
+    private Control CreateRecentCard(string name, string detailText, CanvasPreview thumbnail,
+        Action open, Action remove, Action delete)
+    {
+        var card = new TableLayoutPanel
+        {
+            Width = 235,
+            AutoSize = true,
+            ColumnCount = 2,
+            RowCount = 4,
+            Padding = new Padding(8),
+            Margin = new Padding(0, 0, 0, 16)
+        };
+        card.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Color.FromArgb(70, 70, 70));
+            e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+        };
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+
+        thumbnail.Size = new Size(96, 72);
+        thumbnail.Anchor = AnchorStyles.None;
+        thumbnail.Padding = new Padding(4);
+        thumbnail.BackColor = Color.FromArgb(30, 30, 30);
+        thumbnail.Cursor = Cursors.Hand;
+        thumbnail.AccessibleName = $"Canvas preview for {name}";
+        thumbnail.Click += (_, _) => open();
+        card.Controls.Add(thumbnail, 0, 0);
+        card.SetColumnSpan(thumbnail, 2);
+
+        var openButton = CreateButton(name);
+        openButton.Dock = DockStyle.Fill;
+        openButton.Click += (_, _) => open();
+        card.Controls.Add(openButton, 0, 1);
+        card.SetColumnSpan(openButton, 2);
+
+        var details = new Label
+        {
+            Text = detailText,
+            AutoSize = true,
+            Margin = new Padding(3, 5, 3, 5)
+        };
+        card.Controls.Add(details, 0, 2);
+        card.SetColumnSpan(details, 2);
+
+        var removeButton = CreateButton("Remove");
+        removeButton.Dock = DockStyle.Fill;
+        removeButton.Click += (_, _) => remove();
+        card.Controls.Add(removeButton, 0, 3);
+
+        var deleteButton = CreateButton("Delete");
+        deleteButton.Dock = DockStyle.Fill;
+        deleteButton.Click += (_, _) => delete();
+        card.Controls.Add(deleteButton, 1, 3);
+        return card;
+    }
+
+    private bool ConfirmDeleteProject(string name, string? path)
+    {
+        string message = path is null
+            ? $"Delete {name}? Its unsaved edits and autosave will be discarded."
+            : $"Delete {name}, its file, and any autosave?\n\n{path}\n\nThis cannot be undone.";
+        if (MessageBox.Show(this, message, "Delete Project", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            return false;
+        }
+        if (path is null) return true;
+        try
+        {
+            File.GetAttributes(path);
+            File.Delete(path);
+        }
+        catch (FileNotFoundException)
+        {
+            MessageBox.Show(this, "The project file no longer exists; it will be removed from the list.",
+                "Delete Project", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            MessageBox.Show(this, "The project file no longer exists; it will be removed from the list.",
+                "Delete Project", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not delete the project file:\n{exception.Message}",
+                "Delete Project", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+        return true;
+    }
+
+    private void CreateProject()
+    {
+        using var dialog = new Form
+        {
+            Text = "Create New Project",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(420, 455),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false
+        };
+        dialog.Icon = Icon;
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(24),
+            ColumnCount = 2,
+            RowCount = 11
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        for (int i = 0; i < 10; i++)
+        {
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        }
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var nameLabel = new Label { Text = "Project name", AutoSize = true, Margin = new Padding(3, 0, 3, 6) };
+        layout.Controls.Add(nameLabel, 0, 0);
+        layout.SetColumnSpan(nameLabel, 2);
+        var name = new TextBox
+        {
+            Text = $"Project {nextProjectNumber}",
+            MaxLength = 100,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 0, 3, 18)
+        };
+        layout.Controls.Add(name, 0, 1);
+        layout.SetColumnSpan(name, 2);
+
+        var presetLabel = new Label { Text = "Canvas size", AutoSize = true, Margin = new Padding(3, 0, 3, 6) };
+        layout.Controls.Add(presetLabel, 0, 2);
+        layout.SetColumnSpan(presetLabel, 2);
+        var presets = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 0, 3, 18)
+        };
+        presets.Items.AddRange(["16 x 16", "32 x 32", "64 x 64", "128 x 128", "256 x 256", "Custom"]);
+        presets.SelectedIndex = 1;
+        layout.Controls.Add(presets, 0, 3);
+        layout.SetColumnSpan(presets, 2);
+
+        layout.Controls.Add(new Label { Text = "Width (pixels)", AutoSize = true, Margin = new Padding(3, 0, 3, 6) }, 0, 4);
+        layout.Controls.Add(new Label { Text = "Height (pixels)", AutoSize = true, Margin = new Padding(3, 0, 3, 6) }, 1, 4);
+        var width = new NumericUpDown
+        {
+            Minimum = 1, Maximum = 4096, Value = 32, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor
+        };
+        var height = new NumericUpDown
+        {
+            Minimum = 1, Maximum = 4096, Value = 32, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor
+        };
+        layout.Controls.Add(width, 0, 5);
+        layout.Controls.Add(height, 1, 5);
+
+        int[] presetSizes = [16, 32, 64, 128, 256];
+        presets.SelectedIndexChanged += (_, _) =>
+        {
+            if (presets.SelectedIndex < presetSizes.Length)
+            {
+                int size = presetSizes[presets.SelectedIndex];
+                width.Value = size;
+                height.Value = size;
+            }
+        };
+        void UpdatePreset()
+        {
+            int index = width.Value == height.Value ? Array.IndexOf(presetSizes, (int)width.Value) : -1;
+            presets.SelectedIndex = index >= 0 ? index : presetSizes.Length;
+        }
+        width.ValueChanged += (_, _) => UpdatePreset();
+        height.ValueChanged += (_, _) => UpdatePreset();
+
+        var createButton = CreateButton("Create");
+        createButton.AutoSize = true;
+        createButton.Padding = new Padding(12, 4, 12, 4);
+        createButton.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        createButton.Click += (_, _) =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text))
+            {
+                MessageBox.Show(dialog, "Enter a project name.", "Create New Project",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                name.Focus();
+                return;
+            }
+            dialog.DialogResult = DialogResult.OK;
+        };
+        layout.Controls.Add(new Label { Text = "Project mode", AutoSize = true, Margin = new Padding(3, 10, 3, 5) }, 0, 6);
+        layout.SetColumnSpan(layout.GetControlFromPosition(0, 6)!, 2);
+        var mode = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+        };
+        mode.Items.AddRange(["Standard", "Isometric"]);
+        mode.SelectedIndex = 0;
+        layout.Controls.Add(mode, 0, 7);
+        layout.SetColumnSpan(mode, 2);
+        layout.Controls.Add(new Label { Text = "Tile width", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 0, 8);
+        layout.Controls.Add(new Label { Text = "Tile height", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 1, 8);
+        var tileWidth = new NumericUpDown { Minimum = 1, Maximum = 4096, Value = 64, Dock = DockStyle.Fill, BackColor = ButtonColor, ForeColor = ForeColor };
+        var tileHeight = new NumericUpDown { Minimum = 1, Maximum = 4096, Value = 32, Dock = DockStyle.Fill, BackColor = ButtonColor, ForeColor = ForeColor };
+        layout.Controls.Add(tileWidth, 0, 9);
+        layout.Controls.Add(tileHeight, 1, 9);
+        void UpdateGridInputs()
+        {
+            tileWidth.Enabled = tileHeight.Enabled = mode.SelectedIndex == 1;
+        }
+        mode.SelectedIndexChanged += (_, _) => UpdateGridInputs();
+        UpdateGridInputs();
+        layout.Controls.Add(createButton, 1, 10);
+        var cancelButton = CreateButton("Cancel");
+        cancelButton.AutoSize = true;
+        cancelButton.Padding = new Padding(12, 4, 12, 4);
+        cancelButton.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        cancelButton.DialogResult = DialogResult.Cancel;
+        layout.Controls.Add(cancelButton, 0, 10);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = createButton;
+        dialog.CancelButton = cancelButton;
+
+        if (dialog.ShowDialog(this) == DialogResult.OK)
+        {
+            ProjectGridSettings defaults = ProjectGridSettings.Standard((int)width.Value, (int)height.Value);
+            ProjectGridSettings settings = defaults with
+            {
+                Mode = mode.SelectedIndex == 1 ? ProjectGridMode.Isometric : ProjectGridMode.Standard,
+                TileWidth = (int)tileWidth.Value,
+                TileHeight = (int)tileHeight.Value
+            };
+            var project = new PixelProject(name.Text.Trim(), (int)width.Value, (int)height.Value, settings);
+            nextProjectNumber++;
+            projects.Add(project);
+            recentProjects.Add(project);
+            ShowProject(project);
+        }
+    }
+
+    private void ShowGridSettings(PixelProject project, EditorCanvas canvas)
+    {
+        ProjectGridSettings current = project.GridSettings;
+        using var dialog = new Form
+        {
+            Text = "Project Grid Settings",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(460, 600),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(18),
+            ColumnCount = 2,
+            RowCount = 22
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        for (int i = 0; i < 21; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(new Label { Text = "Project mode", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 0, 0);
+        layout.SetColumnSpan(layout.GetControlFromPosition(0, 0)!, 2);
+        var mode = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+        };
+        mode.Items.AddRange(["Standard", "Isometric"]);
+        mode.SelectedIndex = current.Mode == ProjectGridMode.Isometric ? 1 : 0;
+        layout.Controls.Add(mode, 0, 1);
+        layout.SetColumnSpan(mode, 2);
+        NumericUpDown Number(int min, int max, int value) => new()
+        {
+            Minimum = min, Maximum = max, Value = value, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor
+        };
+        var tileWidth = Number(1, 4096, current.TileWidth);
+        var tileHeight = Number(1, 4096, current.TileHeight);
+        layout.Controls.Add(new Label { Text = "Tile preset", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 0, 2);
+        layout.SetColumnSpan(layout.GetControlFromPosition(0, 2)!, 2);
+        var tilePreset = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+        };
+        tilePreset.Items.AddRange(["Custom", "64 x 32", "128 x 64", "96 x 48"]);
+        tilePreset.SelectedIndex = 0;
+        bool updatingPreset = false;
+        tilePreset.SelectedIndexChanged += (_, _) =>
+        {
+            if (tilePreset.SelectedIndex <= 0) return;
+            (int width, int height) = tilePreset.SelectedIndex switch
+            {
+                1 => (64, 32),
+                2 => (128, 64),
+                3 => (96, 48),
+                _ => throw new InvalidOperationException("Unknown grid preset.")
+            };
+            updatingPreset = true;
+            tileWidth.Value = width;
+            tileHeight.Value = height;
+            updatingPreset = false;
+        };
+        void UpdatePresetSelection()
+        {
+            if (updatingPreset) return;
+            tilePreset.SelectedIndex = tileWidth.Value == 64 && tileHeight.Value == 32 ? 1 :
+                tileWidth.Value == 128 && tileHeight.Value == 64 ? 2 :
+                tileWidth.Value == 96 && tileHeight.Value == 48 ? 3 : 0;
+        }
+        tileWidth.ValueChanged += (_, _) => UpdatePresetSelection();
+        tileHeight.ValueChanged += (_, _) => UpdatePresetSelection();
+        UpdatePresetSelection();
+        layout.Controls.Add(tilePreset, 0, 3);
+        layout.SetColumnSpan(tilePreset, 2);
+        layout.Controls.Add(new Label { Text = "Tile width", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 0, 4);
+        layout.Controls.Add(new Label { Text = "Tile height", AutoSize = true, Margin = new Padding(3, 0, 3, 5) }, 1, 4);
+        layout.Controls.Add(tileWidth, 0, 5);
+        layout.Controls.Add(tileHeight, 1, 5);
+        layout.Controls.Add(new Label { Text = "Grid origin X", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 0, 6);
+        layout.Controls.Add(new Label { Text = "Grid origin Y", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 1, 6);
+        var originX = Number(-8192, 8192, current.Origin.X);
+        var originY = Number(-8192, 8192, current.Origin.Y);
+        layout.Controls.Add(originX, 0, 7);
+        layout.Controls.Add(originY, 1, 7);
+        layout.Controls.Add(new Label { Text = "Horizontal divisions", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 0, 8);
+        layout.Controls.Add(new Label { Text = "Vertical divisions", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 1, 8);
+        var horizontalDivisions = Number(1, 64, current.HorizontalDivisions);
+        var verticalDivisions = Number(1, 64, current.VerticalDivisions);
+        layout.Controls.Add(horizontalDivisions, 0, 9);
+        layout.Controls.Add(verticalDivisions, 1, 9);
+        var equalDivisions = new CheckBox
+        {
+            Text = "Equal divisions", AutoSize = true,
+            Checked = current.HorizontalDivisions == current.VerticalDivisions,
+            Margin = new Padding(3, 7, 3, 3)
+        };
+        equalDivisions.CheckedChanged += (_, _) =>
+        {
+            if (equalDivisions.Checked) verticalDivisions.Value = horizontalDivisions.Value;
+            verticalDivisions.Enabled = !equalDivisions.Checked;
+        };
+        horizontalDivisions.ValueChanged += (_, _) =>
+        {
+            if (equalDivisions.Checked) verticalDivisions.Value = horizontalDivisions.Value;
+        };
+        layout.Controls.Add(equalDivisions, 0, 10);
+        layout.SetColumnSpan(equalDivisions, 2);
+        var visible = new CheckBox { Text = "Show isometric grid", AutoSize = true, Checked = current.Visible, Margin = new Padding(3, 10, 3, 3) };
+        layout.Controls.Add(visible, 0, 11);
+        layout.SetColumnSpan(visible, 2);
+        var showSubdivisions = new CheckBox
+        {
+            Text = "Show subdivisions", AutoSize = true, Checked = current.ShowSubdivisions,
+            Margin = new Padding(3, 5, 3, 3)
+        };
+        layout.Controls.Add(showSubdivisions, 0, 12);
+        layout.SetColumnSpan(showSubdivisions, 2);
+        var highlight = new CheckBox { Text = "Highlight origin tile", AutoSize = true, Checked = current.HighlightOrigin, Margin = new Padding(3, 5, 3, 3) };
+        layout.Controls.Add(highlight, 0, 13);
+        layout.SetColumnSpan(highlight, 2);
+        layout.Controls.Add(new Label { Text = "Snap mode", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 0, 14);
+        layout.SetColumnSpan(layout.GetControlFromPosition(0, 14)!, 2);
+        var snapMode = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
+            BackColor = ButtonColor, ForeColor = ForeColor
+        };
+        snapMode.Items.AddRange(["Off", "Pixel", "Tile", "Subdivision"]);
+        snapMode.SelectedIndex = (int)current.SnapMode;
+        snapMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (mode.SelectedIndex == 0 && snapMode.SelectedIndex > (int)GridSnapMode.Pixel)
+                snapMode.SelectedIndex = (int)GridSnapMode.Off;
+        };
+        layout.Controls.Add(snapMode, 0, 15);
+        layout.SetColumnSpan(snapMode, 2);
+        Color gridColor = Color.FromArgb(current.ColorArgb);
+        Color subdivisionColor = Color.FromArgb(current.SubdivisionColorArgb);
+        layout.Controls.Add(new Label { Text = "Grid line color", AutoSize = true, Margin = new Padding(3, 9, 3, 3) }, 0, 16);
+        var colorButton = CreateButton("Choose color...");
+        colorButton.Dock = DockStyle.Fill;
+        colorButton.Click += (_, _) =>
+        {
+            using var picker = new ColorDialog { Color = gridColor, FullOpen = true };
+            if (picker.ShowDialog(dialog) == DialogResult.OK) gridColor = picker.Color;
+        };
+        layout.Controls.Add(colorButton, 1, 16);
+        layout.Controls.Add(new Label { Text = "Grid opacity", AutoSize = true, Margin = new Padding(3, 8, 3, 3) }, 0, 17);
+        var opacity = Number(0, 255, gridColor.A);
+        layout.Controls.Add(opacity, 1, 17);
+        layout.Controls.Add(new Label { Text = "Subdivision line color", AutoSize = true, Margin = new Padding(3, 9, 3, 3) }, 0, 18);
+        var subdivisionColorButton = CreateButton("Choose color...");
+        subdivisionColorButton.Dock = DockStyle.Fill;
+        subdivisionColorButton.Click += (_, _) =>
+        {
+            using var picker = new ColorDialog { Color = subdivisionColor, FullOpen = true };
+            if (picker.ShowDialog(dialog) == DialogResult.OK) subdivisionColor = picker.Color;
+        };
+        layout.Controls.Add(subdivisionColorButton, 1, 18);
+        layout.Controls.Add(new Label { Text = "Subdivision opacity", AutoSize = true, Margin = new Padding(3, 8, 3, 3) }, 0, 19);
+        var subdivisionOpacity = Number(0, 255, subdivisionColor.A);
+        layout.Controls.Add(subdivisionOpacity, 1, 19);
+        void UpdateEnabled()
+        {
+            bool enabled = mode.SelectedIndex == 1;
+            tilePreset.Enabled = tileWidth.Enabled = tileHeight.Enabled = horizontalDivisions.Enabled =
+                verticalDivisions.Enabled = equalDivisions.Enabled = visible.Enabled = showSubdivisions.Enabled =
+                highlight.Enabled = colorButton.Enabled = opacity.Enabled = subdivisionColorButton.Enabled =
+                subdivisionOpacity.Enabled = enabled;
+            verticalDivisions.Enabled = enabled && !equalDivisions.Checked;
+            if (!enabled && snapMode.SelectedIndex > (int)GridSnapMode.Pixel)
+                snapMode.SelectedIndex = (int)GridSnapMode.Off;
+        }
+        mode.SelectedIndexChanged += (_, _) => UpdateEnabled();
+        UpdateEnabled();
+        var pickOrigin = CreateButton("Pick origin");
+        pickOrigin.Anchor = AnchorStyles.None;
+        pickOrigin.Click += (_, _) => dialog.DialogResult = DialogResult.Ignore;
+        var cancel = CreateButton("Cancel");
+        cancel.DialogResult = DialogResult.Cancel;
+        cancel.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        var apply = CreateButton("Apply");
+        apply.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        apply.Click += (_, _) => dialog.DialogResult = DialogResult.OK;
+        layout.Controls.Add(pickOrigin, 0, 20);
+        layout.SetColumnSpan(pickOrigin, 2);
+        layout.Controls.Add(cancel, 0, 21);
+        layout.Controls.Add(apply, 1, 21);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = apply;
+        dialog.CancelButton = cancel;
+        DialogResult result = dialog.ShowDialog(this);
+        if (result == DialogResult.Ignore)
+        {
+            canvas.IsPickingOrigin = true;
+            canvas.Cursor = Cursors.Cross;
+            MessageBox.Show(this, "Click the canvas to set the isometric grid origin.", "Pick Grid Origin",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        else if (result == DialogResult.OK)
+        {
+            var settings = new ProjectGridSettings(
+                mode.SelectedIndex == 1 ? ProjectGridMode.Isometric : ProjectGridMode.Standard,
+                (int)tileWidth.Value, (int)tileHeight.Value, new Point((int)originX.Value, (int)originY.Value),
+                visible.Checked, highlight.Checked, Color.FromArgb((int)opacity.Value, gridColor.R, gridColor.G, gridColor.B).ToArgb(),
+                Color.FromArgb((int)subdivisionOpacity.Value, subdivisionColor.R, subdivisionColor.G, subdivisionColor.B).ToArgb(),
+                (int)horizontalDivisions.Value, (int)verticalDivisions.Value, showSubdivisions.Checked,
+                (GridSnapMode)snapMode.SelectedIndex);
+            try { project.SetGridSettings(settings); }
+            catch (ArgumentOutOfRangeException exception)
+            {
+                MessageBox.Show(this, exception.Message, "Project Grid Settings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+    }
+
+    private void ShowProject(PixelProject project)
+    {
+        ClearScreen();
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var menuStrip = new MenuStrip
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(48, 48, 64),
+            ForeColor = ForeColor,
+            Renderer = new ToolStripProfessionalRenderer(new EditorMenuColorTable())
+        };
+        layout.Controls.Add(menuStrip, 0, 0);
+
+        var header = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = ButtonColor,
+            Padding = new Padding(7, 5, 7, 4)
+        };
+        var backButton = CreateButton("Back to Menu");
+        backButton.AutoSize = true;
+        backButton.Click += (_, _) => ShowMainMenu();
+        var newButton = CreateButton("");
+        newButton.AccessibleName = "New project";
+        newButton.Size = new Size(34, 32);
+        SetToolbarIcon(newButton, "new");
+        newButton.Click += (_, _) => CreateProject();
+        var openButton = CreateButton("");
+        openButton.AccessibleName = "Open project";
+        openButton.Size = new Size(34, 32);
+        SetToolbarIcon(openButton, "open");
+        openButton.Click += (_, _) => OpenProject();
+        var projectLabel = new Label
+        {
+            Text = $"{project.Name}  -  {project.Width} x {project.Height} px",
+            AutoSize = true,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 8, 8, 0)
+        };
+        var saveButton = CreateButton("Save");
+        saveButton.Size = new Size(34, 32);
+        var saveAsButton = CreateButton("Save As...");
+        var exportButton = CreateButton("Export PNG...");
+        var exportFramesButton = CreateButton("Export All Frames...");
+        var exportAnimationButton = CreateButton("Export Animation...");
+        saveButton.Text = "";
+        saveButton.AccessibleName = "Save project";
+        SetToolbarIcon(saveButton, "save");
+        var zoomOut = CreateButton("-");
+        var zoomIn = CreateButton("+");
+        var zoomBox = new ComboBox
+        {
+            Width = 85,
+            DropDownStyle = ComboBoxStyle.DropDown,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(5, 5, 5, 0)
+        };
+        zoomBox.Items.AddRange(["25%", "50%", "100%", "200%", "400%", "800%"]);
+        var actualSize = CreateButton("1x");
+        var fitCanvas = CreateButton("Fit");
+        var pixelGrid = new CheckBox { Text = "Pixel grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
+        var isometricGrid = new CheckBox { Text = "Iso grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
+        var snapMode = new ComboBox
+        {
+            Width = 115,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(5, 5, 5, 0),
+            AccessibleName = "Grid snap mode"
+        };
+        snapMode.Items.AddRange(["Snap: Off", "Pixel", "Tile", "Subdivision"]);
+        var gridSettingsButton = CreateButton("Grid...");
+        gridSettingsButton.AutoSize = true;
+        foreach (Button button in new[] { zoomOut, zoomIn, actualSize, fitCanvas })
+        {
+            button.AutoSize = true;
+        }
+        layout.Controls.Add(header, 0, 1);
+
+        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 225));
+        layout.Controls.Add(workspace, 0, 2);
+
+        Control SectionHeader(string title, int width)
+        {
+            var section = new Panel
+            {
+                Size = new Size(width, 25),
+                BackColor = Color.FromArgb(43, 43, 59),
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            section.Controls.Add(new Label
+            {
+                Text = title,
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                ForeColor = ForeColor,
+                Padding = new Padding(6, 0, 0, 0)
+            });
+            section.Controls.Add(new Label
+            {
+                Text = "≡",
+                Dock = DockStyle.Right,
+                Width = 25,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = ForeColor,
+                Font = ToolbarIconFont
+            });
+            return section;
+        }
+
+        var tools = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(8)
+        };
+        var pencil = CreateButton("Pencil");
+        var eraser = CreateButton("Eraser");
+        var eyedropper = CreateButton("Eyedropper");
+        var fill = CreateButton("Fill");
+        var zoomTool = CreateButton("Zoom");
+        var line = CreateButton("Line");
+        var rectangle = CreateButton("Rectangle");
+        var ellipse = CreateButton("Ellipse");
+        var select = CreateButton("Select");
+        var move = CreateButton("Move");
+        var hand = CreateButton("Hand");
+        var copy = CreateButton("Copy");
+        var paste = CreateButton("Paste");
+        var deselect = CreateButton("Deselect");
+        var colorButton = CreateButton("Color...");
+        var undoButton = CreateButton("Undo");
+        var redoButton = CreateButton("Redo");
+        var toolGrid = new TableLayoutPanel
+        {
+            Size = new Size(190, 118),
+            ColumnCount = 4,
+            RowCount = 3,
+            BackColor = PanelColor,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        for (int column = 0; column < 4; column++)
+            toolGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        for (int row = 0; row < 3; row++)
+            toolGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+        var primaryTools = new (Button Button, string Name, string Icon)[]
+        {
+            (move, "Move", "move"),
+            (select, "Selection", "select"),
+            (pencil, "Pencil", "pencil"),
+            (eraser, "Eraser", "eraser"),
+            (fill, "Fill bucket", "fill"),
+            (eyedropper, "Eyedropper", "eyedropper"),
+            (zoomTool, "Zoom", "zoom"),
+            (rectangle, "Rectangle", "rectangle"),
+            (ellipse, "Ellipse", "ellipse"),
+            (line, "Line", "line"),
+            (hand, "Hand / pan", "hand")
+        };
+        for (int index = 0; index < primaryTools.Length; index++)
+        {
+            (Button button, string name, string icon) = primaryTools[index];
+            button.Text = "";
+            button.Size = new Size(40, 34);
+            button.Margin = new Padding(2);
+            button.AccessibleName = name;
+            SetToolbarIcon(button, icon);
+            toolGrid.Controls.Add(button, index % 4, index / 4);
+        }
+        tools.Controls.Add(toolGrid);
+        var filledShape = new CheckBox
+        {
+            Text = "Filled shape",
+            AutoSize = true,
+            Margin = new Padding(3, 2, 3, 7),
+            AccessibleName = "Draw filled rectangles and ellipses"
+        };
+        tools.Controls.Add(filledShape);
+        var toolActions = new TableLayoutPanel
+        {
+            Size = new Size(190, 58),
+            ColumnCount = 2,
+            RowCount = 2,
+            Margin = new Padding(0, 0, 0, 5)
+        };
+        for (int column = 0; column < 2; column++)
+            toolActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        for (int row = 0; row < 2; row++)
+            toolActions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        foreach (Button button in new[] { copy, paste, deselect, colorButton })
+        {
+            button.Dock = DockStyle.Fill;
+            button.Margin = new Padding(2);
+        }
+        toolActions.Controls.Add(copy, 0, 0);
+        toolActions.Controls.Add(paste, 1, 0);
+        toolActions.Controls.Add(deselect, 0, 1);
+        toolActions.Controls.Add(colorButton, 1, 1);
+        tools.Controls.Add(toolActions);
+        undoButton.Size = new Size(34, 32);
+        redoButton.Size = new Size(34, 32);
+        undoButton.Text = "";
+        redoButton.Text = "";
+        undoButton.AccessibleName = "Undo";
+        redoButton.AccessibleName = "Redo";
+        SetToolbarIcon(undoButton, "undo");
+        SetToolbarIcon(redoButton, "redo");
+        tools.Controls.Add(new Panel
+        {
+            Width = 190,
+            Height = 1,
+            BackColor = Color.FromArgb(65, 65, 75),
+            Margin = new Padding(3, 10, 3, 8)
+        });
+        tools.Controls.Add(SectionHeader("Palette", 190));
+        var paletteSwatches = new FlowLayoutPanel
+        {
+            Size = new Size(190, 80),
+            AutoScroll = true,
+            BackColor = PanelColor,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 3)
+        };
+        tools.Controls.Add(paletteSwatches);
+        var addSwatchButton = CreateButton("Add Swatch...");
+        addSwatchButton.Size = new Size(190, 28);
+        tools.Controls.Add(addSwatchButton);
+        var colorSectionHeader = SectionHeader("Color", 190);
+        colorSectionHeader.Margin = new Padding(0, 8, 0, 4);
+        tools.Controls.Add(colorSectionHeader);
+        var colorPicker = new ColorPickerControl
+        {
+            Size = new Size(190, 108),
+            BackColor = PanelColor,
+            AccessibleName = "Color picker",
+            Margin = new Padding(0, 0, 0, 5)
+        };
+        tools.Controls.Add(colorPicker);
+        var colorTargets = new FlowLayoutPanel
+        {
+            Size = new Size(106, 32),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        var foregroundButton = CreateButton("FG");
+        foregroundButton.Size = new Size(34, 28);
+        foregroundButton.Margin = new Padding(1);
+        foregroundButton.AccessibleName = "Foreground color";
+        var backgroundButton = CreateButton("BG");
+        backgroundButton.Size = new Size(34, 28);
+        backgroundButton.Margin = new Padding(1);
+        backgroundButton.AccessibleName = "Background color";
+        var swapColorsButton = CreateButton("<->");
+        swapColorsButton.Size = new Size(28, 28);
+        swapColorsButton.Margin = new Padding(1);
+        swapColorsButton.AccessibleName = "Swap foreground and background colors";
+        colorTargets.Controls.Add(foregroundButton);
+        colorTargets.Controls.Add(backgroundButton);
+        colorTargets.Controls.Add(swapColorsButton);
+        var hexColorBox = new TextBox
+        {
+            Width = 80,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Text = "#000000",
+            AccessibleName = "Hex color value",
+            Margin = new Padding(2, 1, 0, 4)
+        };
+        var colorEntry = new FlowLayoutPanel
+        {
+            Size = new Size(190, 34),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0, 0, 0, 3)
+        };
+        colorEntry.Controls.Add(colorTargets);
+        colorEntry.Controls.Add(hexColorBox);
+        tools.Controls.Add(colorEntry);
+        void AddToolbarSeparator() => header.Controls.Add(new Panel
+        {
+            Width = 1,
+            Height = 26,
+            BackColor = Color.FromArgb(65, 65, 81),
+            Margin = new Padding(3, 3, 3, 0)
+        });
+        header.Controls.Add(newButton);
+        header.Controls.Add(openButton);
+        header.Controls.Add(saveButton);
+        header.Controls.Add(undoButton);
+        header.Controls.Add(redoButton);
+        AddToolbarSeparator();
+        header.Controls.Add(zoomOut);
+        header.Controls.Add(zoomBox);
+        header.Controls.Add(zoomIn);
+        header.Controls.Add(actualSize);
+        header.Controls.Add(fitCanvas);
+        AddToolbarSeparator();
+        header.Controls.Add(pixelGrid);
+        header.Controls.Add(isometricGrid);
+        header.Controls.Add(snapMode);
+        header.Controls.Add(gridSettingsButton);
+        AddToolbarSeparator();
+        header.Controls.Add(projectLabel);
+        var viewport = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
+        viewport.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        viewport.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, SystemInformation.VerticalScrollBarWidth));
+        viewport.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        viewport.RowStyles.Add(new RowStyle(SizeType.Absolute, SystemInformation.HorizontalScrollBarHeight));
+        workspace.Controls.Add(viewport, 1, 0);
+        var canvas = new EditorCanvas(project) { Dock = DockStyle.Fill, BackColor = BackColor, Margin = Padding.Empty };
+        var horizontalScroll = new HScrollBar { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
+        var verticalScroll = new VScrollBar { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
+        viewport.Controls.Add(canvas, 0, 0);
+        viewport.Controls.Add(horizontalScroll, 0, 1);
+        viewport.Controls.Add(verticalScroll, 1, 0);
+        activeCanvas = canvas;
+        canvas.Disposed += (_, _) => activeCanvas = null;
+        bool updatingScrollbars = false;
+        void UpdateScrollbars()
+        {
+            if (updatingScrollbars || canvas.IsDisposed) return;
+            updatingScrollbars = true;
+            try
+            {
+                RectangleF bounds = canvas.ViewBounds;
+                void UpdateScrollBar(ScrollBar scrollbar, float extent, int available, float position)
+                {
+                    int range = (int)Math.Ceiling(Math.Max(0, extent - available));
+                    scrollbar.Visible = range > 0;
+                    int page = Math.Max(1, available);
+                    scrollbar.Minimum = 0;
+                    scrollbar.LargeChange = page;
+                    scrollbar.Maximum = range + page - 1;
+                    scrollbar.SmallChange = Math.Max(1, page / 10);
+                    scrollbar.Value = Math.Clamp((int)Math.Round(-position), 0, range);
+                }
+                UpdateScrollBar(horizontalScroll, bounds.Width, canvas.ClientSize.Width, bounds.Left);
+                UpdateScrollBar(verticalScroll, bounds.Height, canvas.ClientSize.Height, bounds.Top);
+            }
+            finally { updatingScrollbars = false; }
+        }
+        horizontalScroll.ValueChanged += (_, _) =>
+        {
+            if (!updatingScrollbars) canvas.ScrollTo(horizontalScroll.Value, true);
+        };
+        verticalScroll.ValueChanged += (_, _) =>
+        {
+            if (!updatingScrollbars) canvas.ScrollTo(verticalScroll.Value, false);
+        };
+        canvas.ViewChanged += (_, _) => UpdateScrollbars();
+        UpdateScrollbars();
+        saveButton.Click += (_, _) => { canvas.FinishStroke(); SaveProject(project, false); };
+        saveAsButton.Click += (_, _) => { canvas.FinishStroke(); SaveProject(project, true); };
+        exportButton.Click += (_, _) => { canvas.FinishStroke(); ExportPng(project); };
+        zoomOut.Click += (_, _) => canvas.ZoomAtCenter(1 / 1.25f);
+        zoomIn.Click += (_, _) => canvas.ZoomAtCenter(1.25f);
+        actualSize.Click += (_, _) => canvas.SetActualSize();
+        fitCanvas.Click += (_, _) => canvas.FitCanvas();
+        pixelGrid.CheckedChanged += (_, _) => { canvas.ShowPixelGrid = pixelGrid.Checked; canvas.Invalidate(); };
+        bool updatingGridControls = false;
+        gridSettingsButton.Click += (_, _) => ShowGridSettings(project, canvas);
+        isometricGrid.CheckedChanged += (_, _) =>
+        {
+            if (updatingGridControls || project.GridSettings.Mode != ProjectGridMode.Isometric) return;
+            ProjectGridSettings current = project.GridSettings;
+            project.SetGridSettings(current with { Visible = isometricGrid.Checked });
+        };
+        snapMode.SelectedIndexChanged += (_, _) =>
+        {
+            if (updatingGridControls) return;
+            if (project.GridSettings.Mode == ProjectGridMode.Standard &&
+                snapMode.SelectedIndex > (int)GridSnapMode.Pixel)
+            {
+                updatingGridControls = true;
+                snapMode.SelectedIndex = (int)GridSnapMode.Off;
+                updatingGridControls = false;
+                return;
+            }
+            ProjectGridSettings current = project.GridSettings;
+            project.SetGridSettings(current with { SnapMode = (GridSnapMode)snapMode.SelectedIndex });
+        };
+        string displayedZoom = "";
+        void UpdateZoomText()
+        {
+            displayedZoom = $"{canvas.Zoom * 100:0.#}%";
+            zoomBox.Text = displayedZoom;
+        }
+        void ApplyZoomText()
+        {
+            if (zoomBox.Text == displayedZoom) return;
+            string value = zoomBox.Text.Trim().TrimEnd('%').Trim();
+            if (!float.TryParse(value, NumberStyles.Float, CultureInfo.CurrentCulture, out float percent) ||
+                !float.IsFinite(percent) || percent < 1 || percent > 6400)
+            {
+                MessageBox.Show(this, "Enter a zoom percentage between 1% and 6400%.",
+                    "Zoom", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdateZoomText();
+                return;
+            }
+            canvas.SetZoomAtCenter(percent / 100);
+        }
+        canvas.ViewChanged += (_, _) => UpdateZoomText();
+        zoomBox.SelectedIndexChanged += (_, _) => ApplyZoomText();
+        zoomBox.Leave += (_, _) => ApplyZoomText();
+        zoomBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                ApplyZoomText();
+                e.SuppressKeyPress = true;
+            }
+        };
+        UpdateZoomText();
+
+        var previewPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(10)
+        };
+        previewPanel.Controls.Add(new CanvasPreview(project)
+        {
+            Size = new Size(155, 110),
+            Padding = new Padding(6),
+            BackColor = BackColor,
+            AccessibleName = "Artwork preview"
+        });
+        var layersSectionHeader = SectionHeader("Layers", 190);
+        layersSectionHeader.Margin = new Padding(0, 10, 0, 4);
+        previewPanel.Controls.Add(layersSectionHeader);
+        var layerList = new ListBox
+        {
+            Size = new Size(155, 90),
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Layers, top to bottom"
+        };
+        previewPanel.Controls.Add(layerList);
+        var layerButtons = new FlowLayoutPanel { Size = new Size(160, 125), Margin = Padding.Empty };
+        Button LayerButton(string text)
+        {
+            Button button = CreateButton(text);
+            button.Size = new Size(74, 25);
+            button.Margin = new Padding(2);
+            layerButtons.Controls.Add(button);
+            return button;
+        }
+        var addLayer = LayerButton("Add");
+        var duplicateLayer = LayerButton("Duplicate");
+        var renameLayer = LayerButton("Rename");
+        var deleteLayer = LayerButton("Delete");
+        var layerUp = LayerButton("Up");
+        var layerDown = LayerButton("Down");
+        var mergeLayer = LayerButton("Merge down");
+        previewPanel.Controls.Add(layerButtons);
+        var layerVisible = new CheckBox { Text = "Visible", AutoSize = true };
+        var layerLocked = new CheckBox { Text = "Locked", AutoSize = true };
+        previewPanel.Controls.Add(layerVisible);
+        previewPanel.Controls.Add(layerLocked);
+        previewPanel.Controls.Add(new Label { Text = "Opacity (0-255)", AutoSize = true, Margin = new Padding(3, 8, 3, 3) });
+        var layerOpacity = new NumericUpDown
+        {
+            Minimum = 0, Maximum = 255, Width = 100,
+            BackColor = ButtonColor, ForeColor = ForeColor,
+            AccessibleName = "Layer opacity from 0 to 255"
+        };
+        previewPanel.Controls.Add(layerOpacity);
+
+        var timeline = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            Padding = new Padding(8),
+            ColumnCount = 1,
+            RowCount = 2
+        };
+        timeline.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+        timeline.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var timelineControls = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            WrapContents = false,
+            AccessibleName = "Animation controls",
+            Margin = Padding.Empty
+        };
+        timelineControls.Controls.Add(new Label
+        {
+            Text = "FRAMES",
+            AutoSize = true,
+            Margin = new Padding(3, 8, 8, 3)
+        });
+        Button FrameButton(string text)
+        {
+            Button button = CreateButton(text);
+            button.AutoSize = true;
+            button.Height = 28;
+            button.Margin = new Padding(2);
+            button.AccessibleName = text switch
+            {
+                "Add" => "Add frame",
+                "Duplicate" => "Duplicate frame",
+                "Copy" => "Copy frame contents",
+                "Paste" => "Paste frame contents",
+                "Delete" => "Delete frame",
+                "Rename" => "Rename frame",
+                "Earlier" => "Move frame earlier",
+                "Later" => "Move frame later",
+                "Previous" => "Previous frame",
+                "Next" => "Next frame",
+                _ => text
+            };
+            timelineControls.Controls.Add(button);
+            return button;
+        }
+        var addFrame = FrameButton("Add");
+        var duplicateFrame = FrameButton("Duplicate");
+        var copyFrame = FrameButton("Copy");
+        var pasteFrame = FrameButton("Paste");
+        pasteFrame.Enabled = false;
+        var deleteFrame = FrameButton("Delete");
+        var renameFrame = FrameButton("Rename");
+        var frameEarlier = FrameButton("Earlier");
+        var frameLater = FrameButton("Later");
+        var previousFrame = FrameButton("Previous");
+        var nextFrame = FrameButton("Next");
+        var playPause = FrameButton("Play");
+        playPause.AccessibleName = "Play animation";
+        timelineControls.Controls.Add(new Label
+        {
+            Text = "Duration (ms)",
+            AutoSize = true,
+            Margin = new Padding(8, 8, 3, 3)
+        });
+        var frameDuration = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = PixelProject.MaximumFrameDurationMilliseconds,
+            Value = project.ActiveFrame.DurationMilliseconds,
+            Width = 90,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(2, 3, 3, 3),
+            AccessibleName = "Frame duration in milliseconds"
+        };
+        timelineControls.Controls.Add(frameDuration);
+        var loopPlayback = new CheckBox
+        {
+            Text = "Loop",
+            AutoSize = true,
+            Checked = true,
+            AccessibleName = "Loop animation playback",
+            Margin = new Padding(8, 7, 3, 3)
+        };
+        timelineControls.Controls.Add(loopPlayback);
+        timelineControls.Controls.Add(new Label
+        {
+            Text = "Speed",
+            AutoSize = true,
+            Margin = new Padding(8, 8, 3, 3)
+        });
+        var playbackSpeed = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 70,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Animation playback speed",
+            Margin = new Padding(2, 3, 3, 3)
+        };
+        playbackSpeed.Items.AddRange(["0.25x", "0.5x", "1x", "2x", "4x"]);
+        playbackSpeed.SelectedIndex = 2;
+        timelineControls.Controls.Add(playbackSpeed);
+        var playbackFrameRate = new Label
+        {
+            AutoSize = true,
+            Margin = new Padding(8, 8, 3, 3),
+            AccessibleName = "Current animation preview frame rate"
+        };
+        timelineControls.Controls.Add(playbackFrameRate);
+        var onionSkinEnabled = new CheckBox
+        {
+            Text = "Onion skin",
+            AutoSize = true,
+            AccessibleName = "Enable onion skin",
+            Margin = new Padding(8, 7, 3, 3)
+        };
+        var previousOnionEnabled = new CheckBox
+        {
+            Text = "Previous",
+            AutoSize = true,
+            Checked = true,
+            Enabled = false,
+            AccessibleName = "Show previous onion frames",
+            Margin = new Padding(2, 7, 3, 3)
+        };
+        var nextOnionEnabled = new CheckBox
+        {
+            Text = "Next",
+            AutoSize = true,
+            Checked = true,
+            Enabled = false,
+            AccessibleName = "Show next onion frames",
+            Margin = new Padding(2, 7, 3, 3)
+        };
+        var onionFrameCount = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = 5,
+            Value = 1,
+            Width = 48,
+            Enabled = false,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Onion skin neighboring frame count",
+            Margin = new Padding(2, 3, 3, 3)
+        };
+        timelineControls.Controls.Add(onionSkinEnabled);
+        timelineControls.Controls.Add(previousOnionEnabled);
+        timelineControls.Controls.Add(nextOnionEnabled);
+        timelineControls.Controls.Add(new Label
+        {
+            Text = "Neighbors",
+            AutoSize = true,
+            Margin = new Padding(5, 8, 2, 3)
+        });
+        timelineControls.Controls.Add(onionFrameCount);
+        var onionOpacity = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = 255,
+            Value = 96,
+            Width = 55,
+            Enabled = false,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Onion skin opacity",
+            Margin = new Padding(2, 3, 3, 3)
+        };
+        timelineControls.Controls.Add(new Label
+        {
+            Text = "Opacity",
+            AutoSize = true,
+            Margin = new Padding(5, 8, 2, 3)
+        });
+        timelineControls.Controls.Add(onionOpacity);
+        Color previousOnionTint = Color.FromArgb(235, 80, 80);
+        Color nextOnionTint = Color.FromArgb(75, 170, 245);
+        Button CreateTintButton(string text, string accessibleName, Color tint)
+        {
+            var button = CreateButton(text);
+            button.AutoSize = true;
+            button.Enabled = false;
+            button.AccessibleName = accessibleName;
+            button.Margin = new Padding(2);
+            button.BackColor = tint;
+            button.ForeColor = tint.GetBrightness() < 0.55f ? Color.White : Color.Black;
+            timelineControls.Controls.Add(button);
+            return button;
+        }
+        var previousTintButton = CreateTintButton("Prev tint", "Previous frame onion tint", previousOnionTint);
+        var nextTintButton = CreateTintButton("Next tint", "Next frame onion tint", nextOnionTint);
+        timeline.Controls.Add(timelineControls, 0, 0);
+        var frameStrip = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = ButtonColor,
+            AccessibleName = "Animation frames"
+        };
+        PixelFrameClipboard? frameClipboard = null;
+        var frameThumbnails = new Dictionary<PixelFrame, Bitmap>();
+        var frameCards = new Dictionary<PixelFrame, Button>();
+        bool updatingFrameCardLayout = false;
+        void UpdateFrameCardLayout()
+        {
+            if (updatingFrameCardLayout) return;
+            updatingFrameCardLayout = true;
+            try
+            {
+                bool compact = frameStrip.ClientSize.Height < 106;
+                for (int index = 0; index < project.Frames.Count; index++)
+                {
+                    PixelFrame frame = project.Frames[index];
+                    if (!frameCards.TryGetValue(frame, out Button? card)) continue;
+                    card.Size = compact ? new Size(136, 54) : new Size(88, 100);
+                    card.Margin = compact ? Padding.Empty : new Padding(3);
+                    card.TextImageRelation = compact ? TextImageRelation.ImageBeforeText : TextImageRelation.ImageAboveText;
+                    card.TextAlign = compact ? ContentAlignment.MiddleCenter : ContentAlignment.BottomCenter;
+                    card.ImageAlign = compact ? ContentAlignment.MiddleLeft : ContentAlignment.TopCenter;
+                    card.Text = compact
+                        ? $"{frame.Name}\n{frame.DurationMilliseconds} ms"
+                        : $"{index + 1}\n{frame.Name}\n{frame.DurationMilliseconds} ms";
+                }
+            }
+            finally { updatingFrameCardLayout = false; }
+        }
+        frameStrip.ClientSizeChanged += (_, _) => UpdateFrameCardLayout();
+        Bitmap CreateFrameThumbnail(PixelFrame frame)
+        {
+            const int size = 48;
+            var thumbnail = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using var graphics = Graphics.FromImage(thumbnail);
+            graphics.Clear(Color.FromArgb(190, 190, 190));
+            using var checkerBrush = new SolidBrush(Color.FromArgb(145, 145, 145));
+            const int checkerCellSize = 6;
+            for (int y = 0; y < size; y += checkerCellSize)
+                for (int x = 0; x < size; x += checkerCellSize)
+                    if (((x / checkerCellSize) + (y / checkerCellSize)) % 2 == 0)
+                        graphics.FillRectangle(checkerBrush, x, y, checkerCellSize, checkerCellSize);
+            float scale = Math.Min((size - 8f) / project.Width, (size - 8f) / project.Height);
+            float width = project.Width * scale;
+            float height = project.Height * scale;
+            var bounds = new RectangleF((size - width) / 2, (size - height) / 2, width, height);
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            graphics.SmoothingMode = SmoothingMode.None;
+            foreach (PixelLayer layer in frame.Layers)
+                PixelProject.DrawLayer(graphics, layer, bounds, project.Width, project.Height);
+            return thumbnail;
+        }
+        Bitmap GetFrameThumbnail(PixelFrame frame)
+        {
+            if (!frameThumbnails.TryGetValue(frame, out Bitmap? thumbnail))
+            {
+                thumbnail = CreateFrameThumbnail(frame);
+                frameThumbnails.Add(frame, thumbnail);
+            }
+            return thumbnail;
+        }
+        timeline.Controls.Add(frameStrip, 0, 1);
+        var dockManager = new WorkspaceDockManager(this, workspace,
+        [
+            new WorkspacePanelDefinition("tools", "Tools", tools, WorkspaceDockLocation.Left),
+            new WorkspacePanelDefinition("layers", "Preview", previewPanel, WorkspaceDockLocation.Right),
+            new WorkspacePanelDefinition("timeline", "Animation", timeline, WorkspaceDockLocation.Bottom)
+        ], workspacePreferences, SaveWorkspacePreferences);
+        activeDockManager = dockManager;
+        layout.Disposed += (_, _) =>
+        {
+            dockManager.Dispose();
+            if (ReferenceEquals(activeDockManager, dockManager))
+                activeDockManager = null;
+        };
+
+        var playbackTimer = new System.Windows.Forms.Timer();
+        bool isPlaying = false;
+        double PlaybackSpeedMultiplier() => playbackSpeed.SelectedIndex switch
+        {
+            0 => 0.25,
+            1 => 0.5,
+            3 => 2,
+            4 => 4,
+            _ => 1
+        };
+        int PlaybackInterval() => Math.Max(1,
+            (int)Math.Round(project.ActiveFrame.DurationMilliseconds / PlaybackSpeedMultiplier()));
+        void UpdatePlaybackFrameRate()
+        {
+            int interval = PlaybackInterval();
+            playbackFrameRate.Text = $"Preview: {1000d / interval:0.##} FPS";
+        }
+        void ScheduleActiveFrame()
+        {
+            if (!isPlaying) return;
+            playbackTimer.Stop();
+            playbackTimer.Interval = PlaybackInterval();
+            playbackTimer.Start();
+        }
+        void StopPlayback()
+        {
+            if (!isPlaying) return;
+            isPlaying = false;
+            playbackTimer.Stop();
+            canvas.IsPlaybackPreview = false;
+            canvas.Enabled = true;
+            canvas.Invalidate();
+            playPause.Text = "Play";
+            playPause.AccessibleName = "Play animation";
+        }
+        exportFramesButton.Click += async (_, _) =>
+        {
+            StopPlayback();
+            canvas.FinishStroke();
+            await ExportAllFramesAsync(project);
+        };
+        exportAnimationButton.Click += async (_, _) =>
+        {
+            StopPlayback();
+            canvas.FinishStroke();
+            await ExportAnimationAsync(project);
+        };
+        void StartPlayback()
+        {
+            if (isPlaying) return;
+            canvas.FinishStroke();
+            isPlaying = true;
+            canvas.IsPlaybackPreview = true;
+            canvas.Enabled = false;
+            playPause.Text = "Pause";
+            playPause.AccessibleName = "Pause animation";
+            canvas.Invalidate();
+            ScheduleActiveFrame();
+        }
+        void UpdateOnionSkinControls()
+        {
+            bool enabled = onionSkinEnabled.Checked;
+            previousOnionEnabled.Enabled = nextOnionEnabled.Enabled = onionFrameCount.Enabled =
+                onionOpacity.Enabled = previousTintButton.Enabled = nextTintButton.Enabled = enabled;
+        }
+        void UpdateOnionSkinSettings()
+        {
+            canvas.OnionSkinEnabled = onionSkinEnabled.Checked;
+            canvas.ShowPreviousOnionFrames = previousOnionEnabled.Checked;
+            canvas.ShowNextOnionFrames = nextOnionEnabled.Checked;
+            canvas.OnionSkinFrameCount = (int)onionFrameCount.Value;
+            canvas.OnionSkinOpacity = (byte)onionOpacity.Value;
+            canvas.PreviousOnionTint = previousOnionTint;
+            canvas.NextOnionTint = nextOnionTint;
+            canvas.Invalidate();
+        }
+        void SetTintButtonColor(Button button, Color tint)
+        {
+            button.BackColor = tint;
+            button.ForeColor = tint.GetBrightness() < 0.55f ? Color.White : Color.Black;
+        }
+        void ChooseOnionTint(bool previous)
+        {
+            using var dialog = new ColorDialog
+            {
+                Color = previous ? previousOnionTint : nextOnionTint,
+                FullOpen = true
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            if (previous)
+            {
+                previousOnionTint = dialog.Color;
+                SetTintButtonColor(previousTintButton, previousOnionTint);
+            }
+            else
+            {
+                nextOnionTint = dialog.Color;
+                SetTintButtonColor(nextTintButton, nextOnionTint);
+            }
+            UpdateOnionSkinSettings();
+        }
+        onionSkinEnabled.CheckedChanged += (_, _) =>
+        {
+            UpdateOnionSkinControls();
+            UpdateOnionSkinSettings();
+        };
+        previousOnionEnabled.CheckedChanged += (_, _) => UpdateOnionSkinSettings();
+        nextOnionEnabled.CheckedChanged += (_, _) => UpdateOnionSkinSettings();
+        onionFrameCount.ValueChanged += (_, _) => UpdateOnionSkinSettings();
+        onionOpacity.ValueChanged += (_, _) => UpdateOnionSkinSettings();
+        previousTintButton.Click += (_, _) => ChooseOnionTint(true);
+        nextTintButton.Click += (_, _) => ChooseOnionTint(false);
+        UpdateOnionSkinSettings();
+
+        bool updatingTimeline = false;
+        void UpdateTimeline()
+        {
+            updatingTimeline = true;
+            try
+            {
+                bool framesChanged = frameStrip.Controls.Count != project.Frames.Count;
+                for (int index = 0; !framesChanged && index < project.Frames.Count; index++)
+                    framesChanged = frameStrip.Controls[index].Tag is not PixelFrame frame ||
+                        !ReferenceEquals(frame, project.Frames[index]);
+                if (framesChanged)
+                {
+                    foreach (Control control in frameStrip.Controls.Cast<Control>().ToArray())
+                        control.Dispose();
+                    frameCards.Clear();
+                }
+                foreach (var entry in frameThumbnails.ToArray())
+                {
+                    if (project.Frames.Contains(entry.Key) && !ReferenceEquals(entry.Key, project.ActiveFrame))
+                        continue;
+                    entry.Value.Dispose();
+                    frameThumbnails.Remove(entry.Key);
+                }
+                for (int index = 0; index < project.Frames.Count; index++)
+                {
+                    PixelFrame frame = project.Frames[index];
+                    if (!frameCards.TryGetValue(frame, out Button? card))
+                    {
+                        card = new Button
+                        {
+                            Size = new Size(88, 100),
+                            FlatStyle = FlatStyle.Flat,
+                            TextAlign = ContentAlignment.BottomCenter,
+                            ImageAlign = ContentAlignment.TopCenter,
+                            TextImageRelation = TextImageRelation.ImageAboveText,
+                            UseVisualStyleBackColor = false,
+                            Margin = new Padding(3),
+                            Padding = new Padding(2),
+                            Tag = frame
+                        };
+                        card.FlatAppearance.BorderSize = 1;
+                        card.Click += (_, _) =>
+                        {
+                            int frameIndex = -1;
+                            for (int candidate = 0; candidate < project.Frames.Count; candidate++)
+                            {
+                                if (ReferenceEquals(project.Frames[candidate], frame))
+                                {
+                                    frameIndex = candidate;
+                                    break;
+                                }
+                            }
+                            if (!updatingTimeline && frameIndex >= 0 &&
+                                frameIndex != project.ActiveFrameIndex)
+                            {
+                                canvas.ClearSelection();
+                                RunFrameAction(() => project.SelectFrame(frameIndex));
+                            }
+                        };
+                        frameCards.Add(frame, card);
+                        frameStrip.Controls.Add(card);
+                    }
+                    bool selected = index == project.ActiveFrameIndex;
+                    card.AccessibleName = $"Frame {index + 1}: {frame.Name}, {frame.DurationMilliseconds} ms";
+                    card.Image = GetFrameThumbnail(frame);
+                    card.BackColor = selected ? Color.FromArgb(45, 93, 160) : ButtonColor;
+                    card.ForeColor = ForeColor;
+                    card.FlatAppearance.BorderColor = selected
+                        ? Color.FromArgb(80, 150, 255)
+                        : Color.FromArgb(65, 65, 75);
+                    card.FlatAppearance.BorderSize = selected ? 2 : 1;
+                }
+                UpdateFrameCardLayout();
+                if (project.ActiveFrameIndex >= 0 &&
+                    frameCards.TryGetValue(project.ActiveFrame, out Button? activeCard))
+                    frameStrip.ScrollControlIntoView(activeCard);
+                frameDuration.Value = project.ActiveFrame.DurationMilliseconds;
+                int count = project.Frames.Count;
+                duplicateFrame.Enabled = count < PixelProject.MaximumFrames;
+                deleteFrame.Enabled = count > 1;
+                frameEarlier.Enabled = previousFrame.Enabled = project.ActiveFrameIndex > 0;
+                frameLater.Enabled = nextFrame.Enabled = project.ActiveFrameIndex < count - 1;
+                pasteFrame.Enabled = frameClipboard is not null;
+                UpdatePlaybackFrameRate();
+            }
+            finally { updatingTimeline = false; }
+        }
+        void RunFrameAction(Action action)
+        {
+            StopPlayback();
+            canvas.FinishStroke();
+            try { action(); }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                MessageBox.Show(this, exception.Message, "Animation Frames", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        addFrame.Click += (_, _) => RunFrameAction(project.AddFrame);
+        duplicateFrame.Click += (_, _) => RunFrameAction(project.DuplicateFrame);
+        copyFrame.Click += (_, _) => RunFrameAction(() =>
+        {
+            PixelFrameClipboard copied = project.CopyFrameContents();
+            frameClipboard?.Dispose();
+            frameClipboard = copied;
+            pasteFrame.Enabled = true;
+        });
+        pasteFrame.Click += (_, _) => RunFrameAction(() =>
+            project.PasteFrameContents(frameClipboard
+                ?? throw new InvalidOperationException("Copy a frame before pasting its contents.")));
+        deleteFrame.Click += (_, _) =>
+        {
+            if (project.Frames.Count > 1 &&
+                MessageBox.Show(this, $"Delete frame \"{project.ActiveFrame.Name}\"?", "Delete Frame",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                RunFrameAction(project.DeleteFrame);
+        };
+        renameFrame.Click += (_, _) =>
+        {
+            using var dialog = new Form
+            {
+                Text = "Rename Frame",
+                BackColor = BackColor,
+                ForeColor = ForeColor,
+                Icon = Icon,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(340, 110),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false
+            };
+            var name = new TextBox
+            {
+                Text = project.ActiveFrame.Name,
+                MaxLength = 100,
+                Location = new Point(15, 15),
+                Width = 310,
+                BackColor = ButtonColor,
+                ForeColor = ForeColor
+            };
+            var confirm = CreateButton("Rename");
+            confirm.Location = new Point(235, 65);
+            confirm.Click += (_, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(name.Text))
+                {
+                    MessageBox.Show(dialog, "Enter a frame name.", "Rename Frame",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                dialog.DialogResult = DialogResult.OK;
+            };
+            dialog.Controls.Add(name);
+            dialog.Controls.Add(confirm);
+            dialog.AcceptButton = confirm;
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                RunFrameAction(() => project.RenameFrame(name.Text));
+        };
+        frameEarlier.Click += (_, _) => RunFrameAction(() => project.MoveFrame(-1));
+        frameLater.Click += (_, _) => RunFrameAction(() => project.MoveFrame(1));
+        previousFrame.Click += (_, _) => RunFrameAction(() => project.SelectFrame(project.ActiveFrameIndex - 1));
+        nextFrame.Click += (_, _) => RunFrameAction(() => project.SelectFrame(project.ActiveFrameIndex + 1));
+        playPause.Click += (_, _) =>
+        {
+            if (isPlaying) StopPlayback();
+            else StartPlayback();
+        };
+        playbackSpeed.SelectedIndexChanged += (_, _) =>
+        {
+            UpdatePlaybackFrameRate();
+            ScheduleActiveFrame();
+        };
+        playbackTimer.Tick += (_, _) =>
+        {
+            int nextFrameIndex = project.ActiveFrameIndex + 1;
+            if (nextFrameIndex == project.Frames.Count)
+            {
+                if (!loopPlayback.Checked)
+                {
+                    StopPlayback();
+                    return;
+                }
+                nextFrameIndex = 0;
+            }
+            project.SelectFrame(nextFrameIndex);
+            ScheduleActiveFrame();
+        };
+        timeline.Disposed += (_, _) =>
+        {
+            StopPlayback();
+            playbackTimer.Dispose();
+            foreach (Bitmap thumbnail in frameThumbnails.Values) thumbnail.Dispose();
+            frameThumbnails.Clear();
+            frameClipboard?.Dispose();
+        };
+        frameDuration.ValueChanged += (_, _) =>
+        {
+            if (!updatingTimeline)
+                RunFrameAction(() => project.SetFrameDuration((int)frameDuration.Value));
+        };
+
+        bool updatingLayers = false;
+        var listedLayers = new List<(PixelLayer Layer, string Name)>();
+        void UpdateLayers()
+        {
+            updatingLayers = true;
+            try
+            {
+                var displayed = project.Layers.Reverse().Select(layer => (Layer: layer, layer.Name)).ToList();
+                if (!listedLayers.SequenceEqual(displayed))
+                {
+                    layerList.BeginUpdate();
+                    layerList.Items.Clear();
+                    foreach (var item in displayed) layerList.Items.Add(item.Layer);
+                    listedLayers = displayed;
+                    layerList.EndUpdate();
+                }
+                layerList.SelectedItem = project.ActiveLayer;
+                layerVisible.Checked = project.ActiveLayer.Visible;
+                layerLocked.Checked = project.ActiveLayer.Locked;
+                layerOpacity.Value = project.ActiveLayer.Opacity;
+                int index = project.Layers.ToList().IndexOf(project.ActiveLayer);
+                addLayer.Enabled = duplicateLayer.Enabled = project.Layers.Count < PixelProject.MaximumLayers;
+                deleteLayer.Enabled = project.Layers.Count > 1 && !project.ActiveLayer.Locked;
+                layerUp.Enabled = index < project.Layers.Count - 1;
+                layerDown.Enabled = index > 0;
+                mergeLayer.Enabled = index > 0 && project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
+                    project.Layers[index - 1].Visible && !project.Layers[index - 1].Locked;
+            }
+            finally { updatingLayers = false; }
+        }
+        void RunLayerAction(Action action)
+        {
+            canvas.FinishStroke();
+            try { action(); }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                MessageBox.Show(this, exception.Message, "Layers", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        layerList.SelectedIndexChanged += (_, _) =>
+        {
+            if (!updatingLayers && layerList.SelectedItem is PixelLayer layer)
+                RunLayerAction(() => project.SelectLayer(layer));
+        };
+        addLayer.Click += (_, _) => RunLayerAction(project.AddLayer);
+        duplicateLayer.Click += (_, _) => RunLayerAction(project.DuplicateLayer);
+        deleteLayer.Click += (_, _) =>
+        {
+            if (MessageBox.Show(this, $"Delete layer \"{project.ActiveLayer.Name}\"?", "Delete Layer",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                RunLayerAction(project.DeleteLayer);
+        };
+        layerUp.Click += (_, _) => RunLayerAction(() => project.MoveLayer(1));
+        layerDown.Click += (_, _) => RunLayerAction(() => project.MoveLayer(-1));
+        mergeLayer.Click += (_, _) => RunLayerAction(project.MergeDown);
+        renameLayer.Click += (_, _) =>
+        {
+            using var dialog = new Form
+            {
+                Text = "Rename Layer", BackColor = BackColor, ForeColor = ForeColor, Icon = Icon,
+                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(320, 100), MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false
+            };
+            var name = new TextBox { Text = project.ActiveLayer.Name, MaxLength = 100, Location = new Point(15, 15), Width = 290,
+                BackColor = ButtonColor, ForeColor = ForeColor };
+            var confirm = CreateButton("Rename");
+            confirm.Location = new Point(225, 55);
+            confirm.Click += (_, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(name.Text))
+                {
+                    MessageBox.Show(dialog, "Enter a layer name.", "Rename Layer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                dialog.DialogResult = DialogResult.OK;
+            };
+            dialog.Controls.Add(name);
+            dialog.Controls.Add(confirm);
+            dialog.AcceptButton = confirm;
+            if (dialog.ShowDialog(this) == DialogResult.OK) RunLayerAction(() => project.RenameLayer(name.Text));
+        };
+        layerVisible.CheckedChanged += (_, _) =>
+        {
+            if (!updatingLayers) RunLayerAction(() => project.SetLayerVisible(layerVisible.Checked));
+        };
+        layerLocked.CheckedChanged += (_, _) =>
+        {
+            if (!updatingLayers) RunLayerAction(() => project.SetLayerLocked(layerLocked.Checked));
+        };
+        layerOpacity.ValueChanged += (_, _) =>
+        {
+            if (!updatingLayers) RunLayerAction(() => project.SetLayerOpacity((byte)layerOpacity.Value));
+        };
+
+        Color foregroundColor = canvas.DrawingColor;
+        Color backgroundColor = Color.White;
+        bool foregroundIsActive = true;
+        Color? contextSwatch = null;
+        var paletteContextMenu = new ContextMenuStrip();
+        var removeSwatchItem = new ToolStripMenuItem("Remove from palette");
+        removeSwatchItem.Click += (_, _) =>
+        {
+            if (contextSwatch is Color color)
+                RemovePaletteColor(color);
+        };
+        paletteContextMenu.Items.Add(removeSwatchItem);
+        paletteSwatches.Disposed += (_, _) => paletteContextMenu.Dispose();
+
+        Color ActiveColor() => foregroundIsActive ? foregroundColor : backgroundColor;
+
+        void UpdateColorControls()
+        {
+            Color activeColor = ActiveColor();
+            colorPicker.SelectedColor = activeColor;
+            string formattedColor = ColorHex.Format(activeColor);
+            if (hexColorBox.Text != formattedColor)
+                hexColorBox.Text = formattedColor;
+            hexColorBox.BackColor = ButtonColor;
+            foregroundButton.BackColor = foregroundColor;
+            foregroundButton.ForeColor = foregroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
+            foregroundButton.FlatAppearance.BorderColor = foregroundIsActive
+                ? Color.FromArgb(54, 117, 204)
+                : Color.FromArgb(90, 90, 100);
+            foregroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 2 : 1;
+            backgroundButton.BackColor = backgroundColor;
+            backgroundButton.ForeColor = backgroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
+            backgroundButton.FlatAppearance.BorderColor = foregroundIsActive
+                ? Color.FromArgb(90, 90, 100)
+                : Color.FromArgb(54, 117, 204);
+            backgroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 1 : 2;
+        }
+
+        void SetActiveColor(Color color)
+        {
+            if (foregroundIsActive)
+                foregroundColor = color;
+            else
+                backgroundColor = color;
+            canvas.DrawingColor = color;
+            UpdateColorControls();
+        }
+
+        void SelectColorTarget(bool foreground)
+        {
+            foregroundIsActive = foreground;
+            canvas.DrawingColor = ActiveColor();
+            UpdateColorControls();
+        }
+
+        bool PersistPalette()
+        {
+            if (!paletteStoreAvailable)
+                return false;
+            try
+            {
+                paletteStore.Save(paletteColors);
+                return true;
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                MessageBox.Show(this, $"Could not save the color palette:\n{exception.Message}",
+                    "Color Palette", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        void RemovePaletteColor(Color color)
+        {
+            if (!paletteStoreAvailable)
+                return;
+            int index = paletteColors.FindIndex(item => item.ToArgb() == color.ToArgb());
+            if (index < 0)
+                return;
+            paletteColors.RemoveAt(index);
+            if (!PersistPalette())
+            {
+                paletteColors.Insert(index, color);
+                return;
+            }
+            RefreshPaletteSwatches();
+        }
+
+        void AddPaletteColor(Color color)
+        {
+            if (paletteColors.Any(item => item.ToArgb() == color.ToArgb()))
+            {
+                foregroundIsActive = true;
+                SetActiveColor(color);
+                return;
+            }
+            if (paletteColors.Count >= PaletteStore.MaximumColors)
+            {
+                MessageBox.Show(this, $"A palette can contain up to {PaletteStore.MaximumColors} colors.",
+                    "Color Palette", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            paletteColors.Add(color);
+            if (!PersistPalette())
+            {
+                paletteColors.RemoveAt(paletteColors.Count - 1);
+                return;
+            }
+            RefreshPaletteSwatches();
+            foregroundIsActive = true;
+            SetActiveColor(color);
+        }
+
+        void RefreshPaletteSwatches()
+        {
+            foreach (Control control in paletteSwatches.Controls.Cast<Control>().ToArray())
+            {
+                paletteSwatches.Controls.Remove(control);
+                control.Dispose();
+            }
+            foreach (Color swatchColor in paletteColors)
+            {
+                var swatch = new Button
+                {
+                    Size = new Size(22, 22),
+                    BackColor = swatchColor,
+                    ForeColor = swatchColor.GetBrightness() < 0.55f ? Color.White : Color.Black,
+                    FlatStyle = FlatStyle.Flat,
+                    Margin = new Padding(1),
+                    AccessibleName = $"Palette color {ColorHex.Format(swatchColor)}",
+                    ContextMenuStrip = paletteContextMenu
+                };
+                swatch.FlatAppearance.BorderColor = Color.FromArgb(90, 90, 100);
+                swatch.FlatAppearance.BorderSize = 1;
+                swatch.Click += (_, _) => SetActiveColor(swatchColor);
+                swatch.MouseDown += (_, e) =>
+                {
+                    if (e.Button == MouseButtons.Right)
+                    {
+                        contextSwatch = swatchColor;
+                        removeSwatchItem.Enabled = paletteStoreAvailable;
+                    }
+                };
+                paletteSwatches.Controls.Add(swatch);
+            }
+        }
+
+        void CommitHexColor(bool reportInvalid)
+        {
+            if (!ColorHex.TryParse(hexColorBox.Text, out Color color))
+            {
+                if (reportInvalid)
+                    MessageBox.Show(this, "Enter a color as #RRGGBB or #AARRGGBB.",
+                        "Invalid Color", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                UpdateColorControls();
+                return;
+            }
+            SetActiveColor(color);
+        }
+
+        void ChooseActiveColor()
+        {
+            using var dialog = new ColorDialog { Color = ActiveColor(), FullOpen = true };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                SetActiveColor(dialog.Color);
+        }
+
+        void AddColorDialog()
+        {
+            using var dialog = new ColorDialog { Color = ActiveColor(), FullOpen = true };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                AddPaletteColor(dialog.Color);
+        }
+
+        void SwapColors()
+        {
+            (foregroundColor, backgroundColor) = (backgroundColor, foregroundColor);
+            canvas.DrawingColor = ActiveColor();
+            UpdateColorControls();
+        }
+
+        RefreshPaletteSwatches();
+        addSwatchButton.Enabled = paletteStoreAvailable;
+        colorPicker.SelectedColorChanged += (_, _) => SetActiveColor(colorPicker.SelectedColor);
+        foregroundButton.Click += (_, _) => SelectColorTarget(true);
+        backgroundButton.Click += (_, _) => SelectColorTarget(false);
+        swapColorsButton.Click += (_, _) => SwapColors();
+        addSwatchButton.Click += (_, _) => AddColorDialog();
+        hexColorBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                CommitHexColor(reportInvalid: true);
+                e.SuppressKeyPress = true;
+            }
+        };
+        hexColorBox.Leave += (_, _) => CommitHexColor(reportInvalid: false);
+        UpdateColorControls();
+
+        void UpdateControls()
+        {
+            UpdateLayers();
+            UpdateTimeline();
+            pencil.BackColor = !canvas.IsEraser && !canvas.IsHand && !canvas.IsEyedropper && !canvas.IsLine &&
+                !canvas.IsFill && !canvas.IsRectangle && !canvas.IsEllipse && !canvas.IsSelect &&
+                !canvas.IsMove && !canvas.IsZoom ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            eraser.BackColor = canvas.IsEraser && !canvas.IsHand ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            hand.BackColor = canvas.IsHand ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            eyedropper.BackColor = canvas.IsEyedropper ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            line.BackColor = canvas.IsLine ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            fill.BackColor = canvas.IsFill ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            rectangle.BackColor = canvas.IsRectangle ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            ellipse.BackColor = canvas.IsEllipse ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            select.BackColor = canvas.IsSelect ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            move.BackColor = canvas.IsMove ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            zoomTool.BackColor = canvas.IsZoom ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            filledShape.Enabled = canvas.IsRectangle || canvas.IsEllipse;
+            colorButton.Text = "Color...";
+            UpdateColorControls();
+            undoButton.Enabled = project.CanUndo;
+            redoButton.Enabled = project.CanRedo;
+            updatingGridControls = true;
+            isometricGrid.Enabled = project.GridSettings.Mode == ProjectGridMode.Isometric;
+            isometricGrid.Checked = project.GridSettings.Visible;
+            snapMode.SelectedIndex = (int)project.GridSettings.SnapMode;
+            updatingGridControls = false;
+            string modeText = project.GridSettings.Mode == ProjectGridMode.Isometric
+                ? $"Isometric {project.GridSettings.TileWidth} x {project.GridSettings.TileHeight}"
+                : "Standard";
+            projectLabel.Text = $"{project.Name}{(project.IsDirty ? " *" : "")}  -  {project.Width} x {project.Height} px  -  {modeText}  -  Frame {project.ActiveFrameIndex + 1}/{project.Frames.Count}";
+            Text = $"{project.Name}{(project.IsDirty ? " *" : "")} - Z-Bit";
+        }
+        void SelectTool(Button tool)
+        {
+            canvas.FinishStroke();
+            canvas.IsEraser = tool == eraser;
+            canvas.IsHand = tool == hand;
+            canvas.IsEyedropper = tool == eyedropper;
+            canvas.IsZoom = tool == zoomTool;
+            canvas.IsLine = tool == line;
+            canvas.IsFill = tool == fill;
+            canvas.IsRectangle = tool == rectangle;
+            canvas.IsEllipse = tool == ellipse;
+            canvas.IsSelect = tool == select;
+            canvas.IsMove = tool == move;
+            UpdateControls();
+        }
+        foreach (Button tool in new[] { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand })
+        {
+            tool.Click += (_, _) => SelectTool(tool);
+        }
+        filledShape.CheckedChanged += (_, _) => canvas.ShapeFilled = filledShape.Checked;
+        canvas.ColorSampled += color =>
+        {
+            foregroundIsActive = true;
+            SetActiveColor(color);
+            SelectTool(pencil);
+        };
+        colorButton.Click += (_, _) => ChooseActiveColor();
+        void CopySelection()
+        {
+            canvas.FinishStroke();
+            if (canvas.Selection is not Rectangle region)
+            {
+                MessageBox.Show(this, "Select an area to copy.", "Copy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            try
+            {
+                using Bitmap image = project.CopyRegion(region);
+                using var png = new MemoryStream();
+                image.Save(png, ImageFormat.Png);
+                var data = new DataObject();
+                data.SetData("PNG", false, png.ToArray());
+                data.SetData(DataFormats.Bitmap, true, image);
+                Clipboard.SetDataObject(data, true);
+            }
+            catch (Exception exception) when (exception is ExternalException or InvalidOperationException)
+            {
+                MessageBox.Show(this, $"Could not copy to the clipboard:\n{exception.Message}", "Copy", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        void PasteSelection()
+        {
+            canvas.FinishStroke();
+            try
+            {
+                IDataObject? data = Clipboard.GetDataObject();
+                Bitmap? image = null;
+                if (data?.GetData("PNG", false) is byte[] pngBytes)
+                {
+                    using var png = new MemoryStream(pngBytes);
+                    using (Image decoded = Image.FromStream(png))
+                        image = ((Bitmap)decoded).Clone(new Rectangle(0, 0, decoded.Width, decoded.Height), PixelFormat.Format32bppArgb);
+                }
+                else if (Clipboard.ContainsImage())
+                {
+                    using Image? decoded = Clipboard.GetImage();
+                    if (decoded is Bitmap bitmap)
+                        image = bitmap.Clone(new Rectangle(0, 0, bitmap.Width, bitmap.Height), PixelFormat.Format32bppArgb);
+                }
+                if (image is null)
+                {
+                    MessageBox.Show(this, "The clipboard does not contain an image.", "Paste", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                using (image)
+                {
+                    Point destination = canvas.Selection?.Location ?? Point.Empty;
+                    canvas.SetSelection(project.PasteRegion(image, destination));
+                }
+                SelectTool(move);
+            }
+            catch (Exception exception) when (exception is ExternalException or InvalidOperationException or ArgumentException)
+            {
+                MessageBox.Show(this, $"Could not paste the image:\n{exception.Message}", "Paste", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+        void UndoEdit(bool redo)
+        {
+            canvas.FinishStroke();
+            if (redo) project.Redo(); else project.Undo();
+            canvas.ClearSelection();
+        }
+        copy.Click += (_, _) => CopySelection();
+        paste.Click += (_, _) => PasteSelection();
+        deselect.Click += (_, _) => { canvas.FinishStroke(); canvas.ClearSelection(); };
+        undoButton.Click += (_, _) => UndoEdit(false);
+        redoButton.Click += (_, _) => UndoEdit(true);
+        EventHandler changed = (_, _) => UpdateControls();
+        project.Changed += changed;
+        layout.Disposed += (_, _) => project.Changed -= changed;
+        UpdateControls();
+
+        KeyEventHandler shortcuts = (_, e) =>
+        {
+            if (e.KeyCode == Keys.Space && !e.Control && !e.Alt)
+            {
+                canvas.SpaceDown = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.N)
+            {
+                newButton.PerformClick();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.O)
+            {
+                openButton.PerformClick();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.Z)
+            {
+                UndoEdit(e.Shift);
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.Y)
+            {
+                UndoEdit(true);
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.S)
+            {
+                canvas.FinishStroke();
+                SaveProject(project, e.Shift);
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.D0)
+            {
+                canvas.FitCanvas();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.D1)
+            {
+                canvas.SetActualSize();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.C)
+            {
+                CopySelection();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.V)
+            {
+                PasteSelection();
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.A)
+            {
+                canvas.FinishStroke();
+                canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.D)
+            {
+                canvas.FinishStroke();
+                canvas.ClearSelection();
+                e.SuppressKeyPress = true;
+            }
+        };
+        ToolStripMenuItem Command(string text, Action action, string? shortcut = null)
+        {
+            var item = new ToolStripMenuItem(text);
+            if (shortcut is not null)
+                item.ShortcutKeyDisplayString = shortcut;
+            item.Click += (_, _) => action();
+            return item;
+        }
+        var fileMenu = new ToolStripMenuItem("File");
+        fileMenu.DropDownItems.Add(Command("New...", () => newButton.PerformClick(), "Ctrl+N"));
+        fileMenu.DropDownItems.Add(Command("Open...", () => openButton.PerformClick(), "Ctrl+O"));
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(Command("Save", () => saveButton.PerformClick(), "Ctrl+S"));
+        fileMenu.DropDownItems.Add(Command("Save As...", () => saveAsButton.PerformClick(), "Ctrl+Shift+S"));
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(Command("Export PNG...", () => exportButton.PerformClick()));
+        fileMenu.DropDownItems.Add(Command("Export All Frames...", () => exportFramesButton.PerformClick()));
+        fileMenu.DropDownItems.Add(Command("Export Animation...", () => exportAnimationButton.PerformClick()));
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(Command("Back to Projects", () => backButton.PerformClick()));
+        fileMenu.DropDownItems.Add(Command("Exit", Close));
+
+        var editMenu = new ToolStripMenuItem("Edit");
+        editMenu.DropDownItems.Add(Command("Undo", () => undoButton.PerformClick(), "Ctrl+Z"));
+        editMenu.DropDownItems.Add(Command("Redo", () => redoButton.PerformClick(), "Ctrl+Y"));
+        editMenu.DropDownItems.Add(new ToolStripSeparator());
+        editMenu.DropDownItems.Add(Command("Copy", () => copy.PerformClick(), "Ctrl+C"));
+        editMenu.DropDownItems.Add(Command("Paste", () => paste.PerformClick(), "Ctrl+V"));
+        editMenu.DropDownItems.Add(Command("Select All", () =>
+        {
+            canvas.FinishStroke();
+            canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
+        }, "Ctrl+A"));
+        editMenu.DropDownItems.Add(Command("Deselect", () => deselect.PerformClick(), "Ctrl+D"));
+
+        var spriteMenu = new ToolStripMenuItem("Sprite");
+        spriteMenu.DropDownItems.Add(Command("Grid Settings...", () => gridSettingsButton.PerformClick()));
+        spriteMenu.DropDownItems.Add(Command("Export PNG...", () => exportButton.PerformClick()));
+        spriteMenu.DropDownItems.Add(Command("Export Animation...", () => exportAnimationButton.PerformClick()));
+
+        var layerMenu = new ToolStripMenuItem("Layer");
+        layerMenu.DropDownItems.Add(Command("Add Layer", () => addLayer.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Duplicate Layer", () => duplicateLayer.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Rename Layer...", () => renameLayer.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Delete Layer", () => deleteLayer.PerformClick()));
+        layerMenu.DropDownItems.Add(new ToolStripSeparator());
+        layerMenu.DropDownItems.Add(Command("Move Layer Up", () => layerUp.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Move Layer Down", () => layerDown.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Merge Down", () => mergeLayer.PerformClick()));
+
+        var frameMenu = new ToolStripMenuItem("Frame");
+        frameMenu.DropDownItems.Add(Command("Add Frame", () => addFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(Command("Duplicate Frame", () => duplicateFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(Command("Delete Frame", () => deleteFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(Command("Rename Frame...", () => renameFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(new ToolStripSeparator());
+        frameMenu.DropDownItems.Add(Command("Previous Frame", () => previousFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(Command("Next Frame", () => nextFrame.PerformClick()));
+        frameMenu.DropDownItems.Add(Command("Play / Pause", () => playPause.PerformClick()));
+
+        var selectMenu = new ToolStripMenuItem("Select");
+        selectMenu.DropDownItems.Add(Command("Select All", () =>
+        {
+            canvas.FinishStroke();
+            canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
+        }, "Ctrl+A"));
+        selectMenu.DropDownItems.Add(Command("Copy", () => copy.PerformClick(), "Ctrl+C"));
+        selectMenu.DropDownItems.Add(Command("Paste", () => paste.PerformClick(), "Ctrl+V"));
+        selectMenu.DropDownItems.Add(Command("Deselect", () => deselect.PerformClick(), "Ctrl+D"));
+
+        var viewMenu = new ToolStripMenuItem("View");
+        viewMenu.DropDownItems.Add(Command("Fit Canvas", () => fitCanvas.PerformClick(), "Ctrl+0"));
+        viewMenu.DropDownItems.Add(Command("Actual Size", () => actualSize.PerformClick(), "Ctrl+1"));
+        var pixelGridMenu = new ToolStripMenuItem("Pixel Grid") { CheckOnClick = true };
+        pixelGridMenu.CheckedChanged += (_, _) => pixelGrid.Checked = pixelGridMenu.Checked;
+        var isometricGridMenu = new ToolStripMenuItem("Isometric Grid") { CheckOnClick = true };
+        isometricGridMenu.CheckedChanged += (_, _) => isometricGrid.Checked = isometricGridMenu.Checked;
+        viewMenu.DropDownItems.Add(pixelGridMenu);
+        viewMenu.DropDownItems.Add(isometricGridMenu);
+        viewMenu.DropDownItems.Add(Command("Grid Settings...", () => gridSettingsButton.PerformClick()));
+        viewMenu.DropDownItems.Add(new ToolStripSeparator());
+        viewMenu.DropDownItems.Add(Command("Workspace Preferences...", () =>
+            ShowWorkspacePreferences(dockManager)));
+        viewMenu.DropDownItems.Add(Command("Reset Workspace", dockManager.ResetToDefaults));
+        viewMenu.DropDownOpening += (_, _) =>
+        {
+            pixelGridMenu.Checked = pixelGrid.Checked;
+            isometricGridMenu.Checked = isometricGrid.Checked;
+            isometricGridMenu.Enabled = isometricGrid.Enabled;
+        };
+
+        var helpMenu = new ToolStripMenuItem("Help");
+        helpMenu.DropDownItems.Add(Command("About Zbit", () =>
+            MessageBox.Show(this, "Zbit - Pixel Editor", "About Zbit",
+                MessageBoxButtons.OK, MessageBoxIcon.Information)));
+        menuStrip.Items.AddRange([fileMenu, editMenu, spriteMenu, layerMenu, frameMenu, selectMenu, viewMenu, helpMenu]);
+
+        KeyEventHandler releaseSpace = (_, e) =>
+        {
+            if (e.KeyCode == Keys.Space)
+            {
+                canvas.SpaceDown = false;
+                e.SuppressKeyPress = true;
+            }
+        };
+        EventHandler deactivate = (_, _) => canvas.SpaceDown = false;
+        KeyPreview = true;
+        KeyDown += shortcuts;
+        KeyUp += releaseSpace;
+        Deactivate += deactivate;
+        layout.Disposed += (_, _) => { KeyDown -= shortcuts; KeyUp -= releaseSpace; Deactivate -= deactivate; KeyPreview = false; };
+        Controls.Add(layout);
+    }
+
+    private void ShowWorkspacePreferences(WorkspaceDockManager dockManager)
+    {
+        using var dialog = new Form
+        {
+            Text = "Workspace Preferences",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(480, 235),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(18),
+            ColumnCount = 2,
+            RowCount = 5
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (int index = 0; index < 3; index++)
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(new Label
+        {
+            Text = "Panel docking locations",
+            AutoSize = true,
+            Margin = new Padding(3, 0, 3, 8)
+        }, 0, 0);
+        layout.SetColumnSpan(layout.GetControlFromPosition(0, 0)!, 2);
+
+        var controls = new Dictionary<string, ComboBox>();
+        foreach (WorkspacePanelPreference preference in dockManager.GetPreferences())
+        {
+            string title = preference.Id switch
+            {
+                "tools" => "Tools",
+                "layers" => "Preview",
+                "timeline" => "Timeline",
+                _ => preference.Id
+            };
+            int row = controls.Count + 1;
+            layout.Controls.Add(new Label { Text = title, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+            var location = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Dock = DockStyle.Fill,
+                BackColor = ButtonColor,
+                ForeColor = ForeColor
+            };
+            location.Items.AddRange(["Left", "Right", "Bottom", "Floating"]);
+            location.SelectedItem = preference.Location.ToString();
+            controls.Add(preference.Id, location);
+            layout.Controls.Add(location, 1, row);
+        }
+
+        var cancel = CreateButton("Cancel");
+        cancel.AutoSize = true;
+        cancel.DialogResult = DialogResult.Cancel;
+        var apply = CreateButton("Apply");
+        apply.AutoSize = true;
+        apply.Anchor = AnchorStyles.Right;
+        apply.Click += (_, _) =>
+        {
+            var updated = dockManager.GetPreferences().Select(preference =>
+            {
+                ComboBox location = controls[preference.Id];
+                return preference with
+                {
+                    Location = Enum.Parse<WorkspaceDockLocation>((string)location.SelectedItem!)
+                };
+            }).ToList();
+            dockManager.ApplyPreferences(updated);
+            dialog.DialogResult = DialogResult.OK;
+        };
+        layout.Controls.Add(cancel, 0, 4);
+        layout.Controls.Add(apply, 1, 4);
+        dialog.Controls.Add(layout);
+        dialog.AcceptButton = apply;
+        dialog.CancelButton = cancel;
+        dialog.ShowDialog(this);
+    }
+
+    private void SaveWorkspacePreferences(WorkspacePreferences preferences, bool userInitiated)
+    {
+        if (!workspacePreferencesAvailable)
+        {
+            if (!userInitiated)
+                return;
+            if (MessageBox.Show(this,
+                    "The saved workspace preferences could not be read. Replace them with the current layout?",
+                    "Workspace Preferences", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+            workspacePreferencesAvailable = true;
+        }
+        try
+        {
+            preferences = preferences with { Window = preferences.Window ?? workspacePreferences?.Window };
+            workspacePreferencesStore.Save(preferences);
+            workspacePreferences = preferences;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            workspacePreferencesAvailable = false;
+            MessageBox.Show(this, $"Could not save workspace preferences:\n{exception.Message}",
+                "Workspace Preferences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ClearScreen()
+    {
+        while (Controls.Count > 0)
+        {
+            Controls[0].Dispose();
+        }
+        Text = "Z-Bit";
+    }
+
+    private void OpenProject()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Filter = "Zbit projects (*.zbit)|*.zbit",
+            Title = "Open Project"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+
+        OpenProjectPath(dialog.FileName);
+    }
+
+    private void OpenProjectPath(string requestedPath)
+    {
+        string path = Path.GetFullPath(requestedPath);
+        PixelProject? existing = projects.FirstOrDefault(project =>
+            SamePath(project.FilePath, path));
+        if (existing is not null)
+        {
+            if (!recentProjects.Contains(existing)) recentProjects.Add(existing);
+            if (!savedRecentProjects.Any(entry => SamePath(entry.Path, path)))
+            {
+                try
+                {
+                    using PixelProject saved = PixelProjectFile.Load(path);
+                    saved.RestoreLastUpdated(File.GetLastWriteTime(path));
+                    RememberRecent(saved);
+                }
+                catch (Exception exception) when (IsProjectFileError(exception))
+                {
+                    MessageBox.Show(this, $"The open project is available, but its saved thumbnail could not be loaded:\n{exception.Message}",
+                        "Recent Projects", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            ShowProject(existing);
+            return;
+        }
+        try
+        {
+            PixelProject project = PixelProjectFile.Load(path);
+            RecentProjectEntry? entry = savedRecentProjects.FirstOrDefault(item => SamePath(item.Path, path));
+            DateTime fileSaved = File.GetLastWriteTime(path);
+            project.RestoreLastUpdated(entry is not null && fileSaved <= entry.LastSaved ? entry.LastEdited : fileSaved);
+            projects.Add(project);
+            recentProjects.Add(project);
+            RememberRecent(project);
+            ShowProject(project);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not open the project:\n{exception.Message}",
+                "Open Project", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private bool SaveProject(PixelProject project, bool saveAs)
+    {
+        string? path = project.FilePath;
+        bool choosePath = saveAs || path is null;
+        if (choosePath)
+        {
+            using var dialog = new SaveFileDialog
+            {
+                Filter = "Zbit projects (*.zbit)|*.zbit",
+                DefaultExt = "zbit",
+                AddExtension = true,
+                OverwritePrompt = false,
+                Title = "Save Project",
+                FileName = path ?? SafeFileName(project)
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                return false;
+            }
+            path = dialog.FileName;
+        }
+        try
+        {
+            string fullPath = Path.GetFullPath(path ?? throw new InvalidOperationException("No project destination was selected."));
+            if (projects.Any(other => other != project && other.FilePath is not null &&
+                string.Equals(other.FilePath, fullPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(this, "That project file is already open. Choose a different location.",
+                    "Save Project", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            bool exists = File.Exists(fullPath);
+            if (choosePath && exists && MessageBox.Show(this, $"Replace the existing file?\n\n{fullPath}",
+                    "Save Project", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return false;
+            }
+            PixelProjectFile.Save(project, fullPath, exists);
+            RemoveRecoverySnapshot(project);
+            if (recentProjects.Contains(project)) RememberRecent(project);
+            return true;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not save the project:\n{exception.Message}",
+                "Save Project", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    private void ConfirmClose(object? sender, FormClosingEventArgs e)
+    {
+        autosaveTimer.Stop();
+        activeCanvas?.FinishStroke();
+        if (projects.Any(project => project.HasOffCanvasPixels) &&
+            MessageBox.Show(this,
+                "Some projects have pixels outside the canvas. These pixels are kept only for this session and will be lost when Z-Bit closes, even if the projects are saved.\n\nClose anyway?",
+                "Off-canvas Pixels", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+        {
+            e.Cancel = true;
+            autosaveTimer.Start();
+            return;
+        }
+        foreach (PixelProject project in projects.Where(project => project.IsDirty))
+        {
+            DialogResult result = MessageBox.Show(this, $"Save changes to {project.Name} before exiting?",
+                "Unsaved Project", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (result == DialogResult.Cancel || (result == DialogResult.Yes && !SaveProject(project, false)))
+            {
+                e.Cancel = true;
+                autosaveTimer.Start();
+                return;
+            }
+        }
+        foreach (PixelProject project in projects)
+            RemoveRecoverySnapshot(project);
+        activeDockManager?.PrepareForOwnerClose();
+    }
+
+    private void OfferRecovery(bool crashedOnly)
+    {
+        if (!recoveryStoreAvailable)
+        {
+            if (!crashedOnly)
+                MessageBox.Show(this, "Project recovery is unavailable for this session.",
+                    "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        List<RecoveryEntry> pending;
+        try
+        {
+            pending = recoveryStore.LoadPending()
+                .Where(entry => !recoveryIds.ContainsValue(entry.Id) &&
+                    (!crashedOnly || recoveryStore.IsFromCrashedSession(entry)))
+                .ToList();
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            recoveryStoreAvailable = false;
+            MessageBox.Show(this, $"Could not load the recovery list. Autosave and recovery are disabled so it will not be overwritten:\n{exception.Message}",
+                "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (pending.Count == 0)
+        {
+            if (!crashedOnly)
+                MessageBox.Show(this, "There are no autosaved projects to recover.",
+                    "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        using var dialog = new Form
+        {
+            Text = "Project Recovery",
+            ClientSize = new Size(440, 150),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MinimizeBox = false,
+            MaximizeBox = false,
+            ShowInTaskbar = false
+        };
+        var message = new Label
+        {
+            Text = $"Found {pending.Count} autosaved project{(pending.Count == 1 ? "" : "s")}. Recover them now?",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Padding = new Padding(16)
+        };
+        var buttons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 48,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(8),
+            WrapContents = false
+        };
+        var later = CreateButton("Later");
+        later.DialogResult = DialogResult.Cancel;
+        var discard = CreateButton("Discard All");
+        discard.DialogResult = DialogResult.Abort;
+        var recover = CreateButton("Recover All");
+        recover.DialogResult = DialogResult.OK;
+        foreach (Button button in new[] { later, discard, recover })
+        {
+            button.AutoSize = true;
+            button.Padding = new Padding(6, 2, 6, 2);
+        }
+        buttons.Controls.Add(later);
+        buttons.Controls.Add(discard);
+        buttons.Controls.Add(recover);
+        dialog.Controls.Add(message);
+        dialog.Controls.Add(buttons);
+        dialog.AcceptButton = recover;
+        dialog.CancelButton = later;
+
+        DialogResult choice = dialog.ShowDialog(this);
+        if (choice == DialogResult.OK)
+        {
+            RecoverProjects(pending);
+        }
+        else if (choice == DialogResult.Abort)
+        {
+            DiscardRecoveryEntries(pending);
+        }
+    }
+
+    private void RecoverProjects(IEnumerable<RecoveryEntry> entries)
+    {
+        var errors = new List<string>();
+        foreach (RecoveryEntry entry in entries)
+        {
+            try
+            {
+                PixelProject project = PixelProjectFile.Load(recoveryStore.GetSnapshotPath(entry.Id));
+                project.MarkRecovered(entry.OriginalPath);
+                projects.Add(project);
+                recentProjects.Add(project);
+                recoveryIds.Add(project, entry.Id);
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                errors.Add($"{entry.ProjectName}: {exception.Message}");
+            }
+        }
+        if (projects.Any(recoveryIds.ContainsKey))
+            ShowMainMenu();
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(this, $"Some projects could not be recovered:\n{string.Join("\n", errors.Take(5))}",
+                "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void DiscardRecoveryEntries(IEnumerable<RecoveryEntry> entries)
+    {
+        var errors = new List<string>();
+        foreach (RecoveryEntry entry in entries)
+        {
+            try
+            {
+                recoveryStore.Remove(entry.Id);
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                errors.Add($"{entry.ProjectName}: {exception.Message}");
+            }
+        }
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(this, $"Some recovery files could not be discarded:\n{string.Join("\n", errors.Take(5))}",
+                "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void AutosaveProjects()
+    {
+        if (!recoveryStoreAvailable)
+            return;
+        foreach (PixelProject project in projects.Where(project => project.IsDirty && !project.HasActiveStroke).ToArray())
+        {
+            Guid id = recoveryIds.TryGetValue(project, out Guid existingId) ? existingId : Guid.NewGuid();
+            try
+            {
+                recoveryStore.SaveSnapshot(project, id);
+                recoveryIds[project] = id;
+                autosaveFailures.Remove(project);
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                if (autosaveFailures.Add(project))
+                {
+                    MessageBox.Show(this, $"Could not autosave {project.Name}:\n{exception.Message}",
+                        "Autosave", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+        }
+    }
+
+    private bool RemoveRecoverySnapshot(PixelProject project)
+    {
+        if (!recoveryIds.TryGetValue(project, out Guid id))
+            return true;
+        if (!recoveryStoreAvailable)
+            return false;
+        try
+        {
+            recoveryStore.Remove(id);
+            recoveryIds.Remove(project);
+            autosaveFailures.Remove(project);
+            return true;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not remove the recovery snapshot for {project.Name}:\n{exception.Message}",
+                "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    private async Task ExportAllFramesAsync(PixelProject project)
+    {
+        var frameExports = project.Frames.Select((frame, index) =>
+        {
+            string fallback = $"Frame {index + 1:000}";
+            string originalName = string.IsNullOrWhiteSpace(frame.Name) ? fallback : frame.Name;
+            return (Frame: frame, OriginalName: originalName,
+                FileName: PixelProjectFile.GetSafeFrameFileName(frame.Name, index + 1));
+        }).ToList();
+
+        var conflicts = frameExports
+            .GroupBy(entry => entry.FileName + ".png", StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .ToList();
+        if (conflicts.Count > 0)
+        {
+            string details = string.Join(Environment.NewLine, conflicts.Select(group =>
+                $"{group.Key}: {string.Join(", ", group.Select(entry => entry.OriginalName))}"));
+            MessageBox.Show(this,
+                $"Some frame names produce duplicate filenames. Rename the conflicting frames before exporting:\n\n{details}",
+                "Export All Frames", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var changedNames = frameExports.Where(entry => entry.OriginalName != entry.FileName).ToList();
+        if (changedNames.Count > 0)
+        {
+            string details = string.Join(Environment.NewLine, changedNames.Take(10)
+                .Select(entry => $"  {entry.OriginalName} -> {entry.FileName}.png"));
+            if (changedNames.Count > 10)
+                details += $"{Environment.NewLine}  ... and {changedNames.Count - 10} more";
+            if (MessageBox.Show(this,
+                    $"Windows cannot use some frame names unchanged. These filenames will be used instead:\n\n{details}\n\nContinue?",
+                    "Export All Frames", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+        }
+
+        string initialFolder = project.FilePath is null
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyPictures)
+            : Path.GetDirectoryName(project.FilePath) ?? Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        using var folderDialog = new FolderBrowserDialog
+        {
+            Description = "Choose where to export the frame PNG files.",
+            UseDescriptionForTitle = true,
+            SelectedPath = Directory.Exists(initialFolder)
+                ? initialFolder
+                : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            ShowNewFolderButton = true
+        };
+        if (folderDialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        List<(PixelFrame Frame, string FileName, string Path)> outputFiles;
+        try
+        {
+            outputFiles = frameExports.Select(entry =>
+                (entry.Frame, entry.FileName, Path: Path.GetFullPath(Path.Combine(folderDialog.SelectedPath, entry.FileName + ".png"))))
+                .ToList();
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not prepare the frame export paths:\n{exception.Message}",
+                "Export All Frames", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        var projectFileCollisions = outputFiles.Where(output =>
+            projects.Any(openProject => openProject.FilePath is not null && SamePath(output.Path, openProject.FilePath)))
+            .ToList();
+        if (projectFileCollisions.Count > 0)
+        {
+            string details = string.Join(Environment.NewLine, projectFileCollisions.Select(output => output.FileName + ".png"));
+            MessageBox.Show(this,
+                $"These output files match open project files and cannot be overwritten:\n\n{details}",
+                "Export All Frames", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var existingPaths = outputFiles.Where(output => File.Exists(output.Path))
+            .Select(output => output.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (existingPaths.Count > 0)
+        {
+            string details = string.Join(Environment.NewLine, outputFiles
+                .Where(output => existingPaths.Contains(output.Path))
+                .Select(output => output.FileName + ".png"));
+            if (MessageBox.Show(this,
+                    $"These files already exist and will be replaced:\n\n{details}\n\nContinue?",
+                    "Export All Frames", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+        }
+
+        int exportedCount = 0;
+        var failures = new List<string>();
+        using var progressDialog = new Form
+        {
+            Text = "Exporting Frames",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(420, 100),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ControlBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        var progressLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(16),
+            RowCount = 2,
+            ColumnCount = 1
+        };
+        progressLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        progressLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var progressLabel = new Label
+        {
+            Text = "Preparing export...",
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 8)
+        };
+        var progressBar = new ProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Minimum = 0,
+            Maximum = outputFiles.Count,
+            AccessibleName = "Frame export progress"
+        };
+        progressLayout.Controls.Add(progressLabel, 0, 0);
+        progressLayout.Controls.Add(progressBar, 0, 1);
+        progressDialog.Controls.Add(progressLayout);
+        progressDialog.Shown += async (_, _) =>
+        {
+            for (int index = 0; index < outputFiles.Count; index++)
+            {
+                var output = outputFiles[index];
+                progressLabel.Text = $"Exporting frame {index + 1} of {outputFiles.Count}: {output.FileName}.png";
+                try
+                {
+                    await Task.Run(() => PixelProjectFile.ExportFramePng(project, output.Frame, output.Path,
+                        existingPaths.Contains(output.Path)));
+                    exportedCount++;
+                }
+                catch (Exception exception) when (IsProjectFileError(exception))
+                {
+                    failures.Add($"{output.FileName}.png: {exception.Message}");
+                }
+                progressBar.Value = index + 1;
+            }
+            progressDialog.Close();
+        };
+        progressDialog.ShowDialog(this);
+
+        string result = $"Exported {exportedCount} of {outputFiles.Count} frames.";
+        if (failures.Count > 0)
+            result += $"{Environment.NewLine}{Environment.NewLine}Files that could not be written:{Environment.NewLine}" +
+                string.Join(Environment.NewLine, failures);
+        MessageBox.Show(this, result, "Export All Frames",
+            MessageBoxButtons.OK, failures.Count > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+    }
+
+    private async Task ExportAnimationAsync(PixelProject project)
+    {
+        using var options = new Form
+        {
+            Text = "Animation Export Options",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(440, 230),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(18),
+            ColumnCount = 2,
+            RowCount = 5
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        for (int row = 0; row < 3; row++)
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var format = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
+        };
+        format.Items.AddRange(["Animated GIF", "Sprite Sheet PNG"]);
+        format.SelectedIndex = 0;
+        var scale = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = PixelProjectFile.MaximumExportDimension,
+            Value = 1,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
+        };
+        int frameCount = project.Frames.Count;
+        int minimumColumns = Math.Max(1, (frameCount +
+            Math.Max(1, PixelProjectFile.MaximumExportDimension / project.Height) - 1) /
+            Math.Max(1, PixelProjectFile.MaximumExportDimension / project.Height));
+        int maximumColumns = Math.Max(1, Math.Min(frameCount,
+            PixelProjectFile.MaximumExportDimension / project.Width));
+        minimumColumns = Math.Min(minimumColumns, maximumColumns);
+        var columns = new NumericUpDown
+        {
+            Minimum = minimumColumns,
+            Maximum = maximumColumns,
+            Value = Math.Clamp((int)Math.Ceiling(Math.Sqrt(frameCount)), minimumColumns, maximumColumns),
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Sprite sheet columns"
+        };
+        var columnsLabel = new Label { Text = "Columns", AutoSize = true, Margin = new Padding(3, 7, 3, 3) };
+        var hint = new Label { AutoSize = true, Dock = DockStyle.Fill };
+        layout.Controls.Add(new Label { Text = "Format", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, 0, 0);
+        layout.Controls.Add(format, 1, 0);
+        layout.Controls.Add(new Label { Text = "Scale multiplier", AutoSize = true, Margin = new Padding(3, 7, 3, 3) }, 0, 1);
+        layout.Controls.Add(scale, 1, 1);
+        layout.Controls.Add(columnsLabel, 0, 2);
+        layout.Controls.Add(columns, 1, 2);
+        layout.Controls.Add(hint, 0, 3);
+        layout.SetColumnSpan(hint, 2);
+
+        var cancel = CreateButton("Cancel");
+        cancel.AutoSize = true;
+        cancel.DialogResult = DialogResult.Cancel;
+        var choose = CreateButton("Choose file...");
+        choose.AutoSize = true;
+        choose.Anchor = AnchorStyles.Right;
+        layout.Controls.Add(cancel, 0, 4);
+        layout.Controls.Add(choose, 1, 4);
+        options.Controls.Add(layout);
+        options.AcceptButton = choose;
+        options.CancelButton = cancel;
+
+        void UpdateOptions()
+        {
+            bool isSheet = format.SelectedIndex == 1;
+            columnsLabel.Enabled = columns.Enabled = isSheet;
+            int maximumScale = Math.Min(PixelProjectFile.MaximumExportDimension / project.Width,
+                PixelProjectFile.MaximumExportDimension / project.Height);
+            if (isSheet)
+            {
+                int columnCount = (int)columns.Value;
+                int rowCount = (frameCount + columnCount - 1) / columnCount;
+                maximumScale = Math.Min(PixelProjectFile.MaximumExportDimension / (project.Width * columnCount),
+                    PixelProjectFile.MaximumExportDimension / (project.Height * rowCount));
+            }
+            if (maximumScale < 1)
+            {
+                choose.Enabled = false;
+                hint.Text = "This frame layout exceeds the maximum export dimensions.";
+                return;
+            }
+            choose.Enabled = true;
+            scale.Maximum = maximumScale;
+            if (scale.Value > maximumScale)
+                scale.Value = maximumScale;
+            if (isSheet)
+            {
+                int columnCount = (int)columns.Value;
+                int rowCount = (frameCount + columnCount - 1) / columnCount;
+                hint.Text = $"Output: {project.Width * columnCount * (int)scale.Value} x " +
+                    $"{project.Height * rowCount * (int)scale.Value} px. A JSON metadata file will be included.";
+            }
+            else
+            {
+                hint.Text = "GIF uses a shared 255-color palette; alpha below 50% is transparent and delays round to 10 ms.";
+            }
+        }
+        format.SelectedIndexChanged += (_, _) => UpdateOptions();
+        columns.ValueChanged += (_, _) => UpdateOptions();
+        scale.ValueChanged += (_, _) => UpdateOptions();
+        UpdateOptions();
+        if (options.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        bool exportSheet = format.SelectedIndex == 1;
+        using var dialog = new SaveFileDialog
+        {
+            Filter = exportSheet ? "PNG sprite sheets (*.png)|*.png" : "GIF animations (*.gif)|*.gif",
+            DefaultExt = exportSheet ? "png" : "gif",
+            AddExtension = true,
+            OverwritePrompt = false,
+            Title = exportSheet ? "Export Sprite Sheet" : "Export Animated GIF",
+            FileName = exportSheet ? SafeFileName(project) + "_spritesheet.png" : SafeFileName(project) + ".gif"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        List<string> outputPaths;
+        try
+        {
+            string outputPath = Path.GetFullPath(dialog.FileName);
+            outputPaths = [outputPath];
+            if (exportSheet)
+                outputPaths.Add(Path.ChangeExtension(outputPath, ".json"));
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not prepare the animation export path:\n{exception.Message}",
+                "Animation Export", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        if (outputPaths.Distinct(StringComparer.OrdinalIgnoreCase).Count() != outputPaths.Count)
+        {
+            MessageBox.Show(this, "The sprite sheet and metadata cannot use the same filename. Choose a different PNG filename.",
+                "Animation Export", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var projectFileCollisions = outputPaths.Where(path =>
+            projects.Any(openProject => openProject.FilePath is not null && SamePath(path, openProject.FilePath))).ToList();
+        if (projectFileCollisions.Count > 0)
+        {
+            MessageBox.Show(this,
+                $"These output files match open project files and cannot be overwritten:\n\n{string.Join(Environment.NewLine, projectFileCollisions.Select(Path.GetFileName))}",
+                "Animation Export", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        var existingPaths = outputPaths.Where(File.Exists).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (existingPaths.Count > 0 &&
+            MessageBox.Show(this,
+                $"These files already exist and will be replaced:\n\n{string.Join(Environment.NewLine, outputPaths.Where(existingPaths.Contains).Select(Path.GetFileName))}\n\nContinue?",
+                "Animation Export", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+
+        int selectedScale = (int)scale.Value;
+        int selectedColumns = (int)columns.Value;
+        Exception? exportError = null;
+        using var progress = new Form
+        {
+            Text = "Exporting Animation",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(380, 90),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ControlBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        progress.Controls.Add(new Label
+        {
+            Text = "Rendering animation frames...",
+            AutoSize = true,
+            Location = new Point(24, 34)
+        });
+        progress.Shown += async (_, _) =>
+        {
+            try
+            {
+                await Task.Run(() =>
+                {
+                    if (exportSheet)
+                        PixelProjectFile.ExportSpriteSheetPng(project, outputPaths[0], existingPaths.Contains(outputPaths[0]),
+                            existingPaths.Contains(outputPaths[1]), selectedColumns, selectedScale);
+                    else
+                        PixelProjectFile.ExportGif(project, outputPaths[0], existingPaths.Contains(outputPaths[0]), selectedScale);
+                });
+            }
+            catch (Exception exception) when (IsProjectFileError(exception))
+            {
+                exportError = exception;
+            }
+            progress.Close();
+        };
+        progress.ShowDialog(this);
+
+        if (exportError is not null)
+            MessageBox.Show(this, $"Could not export the animation:\n{exportError.Message}",
+                "Animation Export", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        else
+            MessageBox.Show(this, $"Animation export complete:\n\n{string.Join(Environment.NewLine, outputPaths.Select(Path.GetFileName))}",
+                "Animation Export", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ExportPng(PixelProject project)
+    {
+        using var options = new Form
+        {
+            Text = "PNG Export Options",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(380, 210),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Icon = Icon
+        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 2, RowCount = 4 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.Controls.Add(new Label { Text = "Scale multiplier", AutoSize = true, Margin = new Padding(3, 7, 3, 8) }, 0, 0);
+        var scale = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = Math.Min(PixelProjectFile.MaximumExportDimension / project.Width, PixelProjectFile.MaximumExportDimension / project.Height),
+            Value = 1,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
+        };
+        layout.Controls.Add(scale, 1, 0);
+        var dimensions = new Label { AutoSize = true, Margin = new Padding(3, 3, 3, 8) };
+        void UpdateDimensions() => dimensions.Text = $"Output: {project.Width * (int)scale.Value} x {project.Height * (int)scale.Value} pixels";
+        scale.ValueChanged += (_, _) => UpdateDimensions();
+        UpdateDimensions();
+        layout.Controls.Add(dimensions, 0, 1);
+        layout.SetColumnSpan(dimensions, 2);
+        var solidBackground = new CheckBox { Text = "Solid background", AutoSize = true, Margin = new Padding(3, 7, 3, 3) };
+        layout.Controls.Add(solidBackground, 0, 2);
+        Color background = Color.White;
+        var backgroundButton = CreateButton("Background...");
+        backgroundButton.AutoSize = true;
+        backgroundButton.Enabled = false;
+        backgroundButton.Click += (_, _) =>
+        {
+            using var picker = new ColorDialog { Color = background, FullOpen = true };
+            if (picker.ShowDialog(options) == DialogResult.OK) background = picker.Color;
+        };
+        solidBackground.CheckedChanged += (_, _) => backgroundButton.Enabled = solidBackground.Checked;
+        layout.Controls.Add(backgroundButton, 1, 2);
+        var cancel = CreateButton("Cancel");
+        cancel.AutoSize = true;
+        cancel.DialogResult = DialogResult.Cancel;
+        cancel.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+        layout.Controls.Add(cancel, 0, 3);
+        var next = CreateButton("Choose file...");
+        next.AutoSize = true;
+        next.DialogResult = DialogResult.OK;
+        next.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+        layout.Controls.Add(next, 1, 3);
+        options.Controls.Add(layout);
+        options.AcceptButton = next;
+        options.CancelButton = cancel;
+        if (options.ShowDialog(this) != DialogResult.OK) return;
+
+        using var dialog = new SaveFileDialog
+        {
+            Filter = "PNG images (*.png)|*.png",
+            DefaultExt = "png",
+            AddExtension = true,
+            OverwritePrompt = false,
+            Title = "Export PNG",
+            FileName = SafeFileName(project)
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+        {
+            return;
+        }
+        try
+        {
+            string path = Path.GetFullPath(dialog.FileName);
+            if (projects.Any(other => other.FilePath is not null &&
+                string.Equals(other.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+            {
+                MessageBox.Show(this, "Choose a different file so the editable project is not overwritten.",
+                    "Export PNG", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            bool exists = File.Exists(path);
+            if (exists && MessageBox.Show(this, $"Replace the existing file?\n\n{path}",
+                    "Export PNG", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                return;
+            }
+            PixelProjectFile.ExportPng(project, path, exists, (int)scale.Value, solidBackground.Checked ? background : null);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not export the image:\n{exception.Message}",
+                "Export PNG", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static List<Color> CreateDefaultPalette() =>
+    [
+        Color.Black, Color.White, Color.Gray, Color.LightGray,
+        Color.Maroon, Color.Red, Color.Orange, Color.Yellow,
+        Color.DarkGreen, Color.Green, Color.Lime, Color.Cyan,
+        Color.Navy, Color.Blue, Color.Purple, Color.Magenta
+    ];
+
+    private static string SafeFileName(PixelProject project) => new(project.Name.Select(character =>
+        Path.GetInvalidFileNameChars().Contains(character) ? '_' : character).ToArray());
+
+    private void RememberRecent(PixelProject project)
+    {
+        try
+        {
+            RecentProjectEntry entry = RecentProjectStore.CreateEntry(project);
+            var updated = savedRecentProjects.Where(item => !SamePath(item.Path, entry.Path)).ToList();
+            updated.Add(entry);
+            UpdateStoredRecents(updated);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"The project is available, but the recent-project list could not be updated:\n{exception.Message}",
+                "Recent Projects", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private bool RemoveStoredRecent(string path)
+    {
+        if (recentStoreAvailable && !savedRecentProjects.Any(entry => SamePath(entry.Path, path)))
+        {
+            return true;
+        }
+        return UpdateStoredRecents(savedRecentProjects.Where(entry => !SamePath(entry.Path, path)).ToList());
+    }
+
+    private bool UpdateStoredRecents(List<RecentProjectEntry> updated)
+    {
+        if (!recentStoreAvailable)
+        {
+            MessageBox.Show(this, "The recent-project list could not be loaded and will not be overwritten.",
+                "Recent Projects", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        try
+        {
+            recentStore.Save(updated);
+            savedRecentProjects.Clear();
+            savedRecentProjects.AddRange(updated);
+            return true;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not update the recent-project list:\n{exception.Message}",
+                "Recent Projects", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    private static bool SamePath(string? left, string? right) =>
+        left is not null && right is not null && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsProjectFileError(Exception exception) =>
+        exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or FormatException or ExternalException or NotSupportedException;
+
+    private static void SetToolbarIcon(Button button, string name)
+    {
+        button.Text = name switch
+        {
+            "new" => "+",
+            "open" => "▣",
+            "save" => "▣",
+            "undo" => "↶",
+            "redo" => "↷",
+            "select" => "□",
+            "pencil" => "✎",
+            "eraser" => "⌫",
+            "fill" => "▨",
+            "eyedropper" => "⌕",
+            "zoom" => "⌕",
+            "move" => "✥",
+            "rectangle" => "▭",
+            "ellipse" => "○",
+            "line" => "／",
+            "hand" => "✋",
+            _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown toolbar icon.")
+        };
+        button.Font = ToolbarIconFont;
+        button.TextAlign = ContentAlignment.MiddleCenter;
+        button.Padding = Padding.Empty;
+    }
+
+    private static Button CreateButton(string text) => new()
+    {
+        Text = text,
+        BackColor = ButtonColor,
+        ForeColor = Color.FromArgb(204, 204, 204),
+        FlatStyle = FlatStyle.Flat
+    };
+
+    private sealed class EditorMenuColorTable : ProfessionalColorTable
+    {
+        private static readonly Color Surface = Color.FromArgb(39, 39, 53);
+        private static readonly Color Highlight = Color.FromArgb(61, 61, 82);
+
+        public override Color ToolStripDropDownBackground => Surface;
+        public override Color MenuBorder => Color.FromArgb(75, 75, 92);
+        public override Color MenuItemBorder => Color.FromArgb(79, 111, 160);
+        public override Color MenuItemSelected => Highlight;
+        public override Color MenuItemSelectedGradientBegin => Highlight;
+        public override Color MenuItemSelectedGradientEnd => Highlight;
+        public override Color MenuItemPressedGradientBegin => Color.FromArgb(48, 48, 64);
+        public override Color MenuItemPressedGradientMiddle => Color.FromArgb(48, 48, 64);
+        public override Color MenuItemPressedGradientEnd => Color.FromArgb(48, 48, 64);
+        public override Color ImageMarginGradientBegin => Surface;
+        public override Color ImageMarginGradientMiddle => Surface;
+        public override Color ImageMarginGradientEnd => Surface;
+        public override Color SeparatorDark => Color.FromArgb(70, 70, 84);
+        public override Color SeparatorLight => Surface;
+    }
+
+    private class CanvasPreview : Panel
+    {
+        private static readonly int DarkCheckerArgb = Color.FromArgb(145, 145, 145).ToArgb();
+        private static readonly int LightCheckerArgb = Color.FromArgb(190, 190, 190).ToArgb();
+        protected readonly PixelProject Project;
+        private Bitmap? checkerSurface;
+        private int[] checkerPixels = [];
+        private RectangleF checkerBounds;
+        private Color checkerBackground;
+        private bool hasCheckerSurface;
+
+        public CanvasPreview(PixelProject project)
+        {
+            Project = project;
+            DoubleBuffered = true;
+            ResizeRedraw = true;
+            Padding = new Padding(20);
+            Project.Changed += ProjectChanged;
+        }
+
+        protected virtual RectangleF CanvasBounds()
+        {
+            int availableWidth = Math.Max(0, ClientSize.Width - Padding.Horizontal);
+            int availableHeight = Math.Max(0, ClientSize.Height - Padding.Vertical);
+            float scale = Math.Min((float)availableWidth / Project.Width, (float)availableHeight / Project.Height);
+            float width = Project.Width * scale;
+            float height = Project.Height * scale;
+            return new RectangleF((ClientSize.Width - width) / 2, (ClientSize.Height - height) / 2, width, height);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            RectangleF bounds = CanvasBounds();
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                return;
+            }
+            float scale = bounds.Width / Project.Width;
+            e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            e.Graphics.SmoothingMode = SmoothingMode.None;
+            DrawCheckerboard(e.Graphics, bounds, scale);
+            DrawFrameOverlays(e.Graphics, bounds);
+            foreach (PixelLayer layer in Project.Layers)
+                DrawProjectLayer(e.Graphics, layer, bounds);
+        }
+
+        protected virtual void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds) =>
+            PixelProject.DrawLayer(graphics, layer, bounds, Project.Width, Project.Height);
+
+        protected virtual void DrawFrameOverlays(Graphics graphics, RectangleF bounds)
+        {
+        }
+
+        private void DrawCheckerboard(Graphics graphics, RectangleF bounds, float scale)
+        {
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || scale <= 0) return;
+            if (checkerSurface is null || checkerSurface.Width != ClientSize.Width ||
+                checkerSurface.Height != ClientSize.Height)
+            {
+                checkerSurface?.Dispose();
+                checkerSurface = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+                checkerPixels = new int[ClientSize.Width * ClientSize.Height];
+                hasCheckerSurface = false;
+            }
+
+            if (!hasCheckerSurface || checkerBounds != bounds || checkerBackground != BackColor)
+            {
+                int background = BackColor.ToArgb();
+                for (int y = 0; y < ClientSize.Height; y++)
+                {
+                    float documentY = (y + 0.5f - bounds.Top) / scale;
+                    int pixelY = (int)Math.Floor(documentY);
+                    for (int x = 0; x < ClientSize.Width; x++)
+                    {
+                        float documentX = (x + 0.5f - bounds.Left) / scale;
+                        int pixelX = (int)Math.Floor(documentX);
+                        int index = y * ClientSize.Width + x;
+                        checkerPixels[index] = pixelX >= 0 && pixelX < Project.Width &&
+                            pixelY >= 0 && pixelY < Project.Height
+                            ? ((pixelX + pixelY) & 1) == 0 ? DarkCheckerArgb : LightCheckerArgb
+                            : background;
+                    }
+                }
+
+                BitmapData data = checkerSurface.LockBits(
+                    new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
+                    ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    for (int y = 0; y < ClientSize.Height; y++)
+                        Marshal.Copy(checkerPixels, y * ClientSize.Width,
+                            IntPtr.Add(data.Scan0, y * data.Stride), ClientSize.Width);
+                }
+                finally
+                {
+                    checkerSurface.UnlockBits(data);
+                }
+                checkerBounds = bounds;
+                checkerBackground = BackColor;
+                hasCheckerSurface = true;
+            }
+            graphics.DrawImageUnscaled(checkerSurface, Point.Empty);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Project.Changed -= ProjectChanged;
+                checkerSurface?.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private void ProjectChanged(object? sender, EventArgs e) => Invalidate();
+    }
+
+    private sealed class EditorCanvas(PixelProject project) : CanvasPreview(project)
+    {
+        private bool drawing;
+        private bool panning;
+        private bool fit = true;
+        private float zoom = 1;
+        private PointF origin;
+        private Point panStart;
+        private Point? previous;
+        private Point? lineStart;
+        private Point lineEnd;
+        private Color lineColor;
+        private PixelShape? previewShape;
+        private bool previewFilled;
+        private Rectangle? selection;
+        private Point? selectionStart;
+        private bool selectionMoved;
+        private bool movingSelection;
+        private bool movingWholeLayer;
+        private Bitmap? movingPreview;
+        private Point moveStart;
+        private Point moveOffset;
+
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsEraser { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsHand { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsEyedropper { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsLine { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsFill { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsRectangle { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsEllipse { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsSelect { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsMove { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsZoom { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsPickingOrigin { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Rectangle? Selection => selection;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool ShapeFilled { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool ShowPixelGrid { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsPlaybackPreview { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool OnionSkinEnabled { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool ShowPreviousOnionFrames { get; set; } = true;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool ShowNextOnionFrames { get; set; } = true;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal int OnionSkinFrameCount { get; set; } = 1;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal byte OnionSkinOpacity { get; set; } = 96;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Color PreviousOnionTint { get; set; } = Color.FromArgb(235, 80, 80);
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Color NextOnionTint { get; set; } = Color.FromArgb(75, 170, 245);
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool SpaceDown { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal Color DrawingColor { get; set; } = Color.Black;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal float Zoom => fit ? CanvasBounds().Width / Project.Width : zoom;
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal RectangleF ViewBounds => CanvasBounds();
+
+        internal event EventHandler? ViewChanged;
+        internal event Action<Color>? ColorSampled;
+
+        protected override void DrawFrameOverlays(Graphics graphics, RectangleF bounds)
+        {
+            if (IsPlaybackPreview || !OnionSkinEnabled || Project.Frames.Count < 2) return;
+            int neighbors = OnionSkinFrameCount;
+            for (int distance = neighbors; distance >= 1; distance--)
+            {
+                byte opacity = (byte)Math.Round(OnionSkinOpacity *
+                    (neighbors - distance + 1) / (double)neighbors);
+                if (ShowPreviousOnionFrames)
+                {
+                    int previousIndex = Project.ActiveFrameIndex - distance;
+                    if (previousIndex >= 0)
+                        DrawTintedFrame(graphics, Project.Frames[previousIndex], bounds, PreviousOnionTint, opacity);
+                }
+                if (ShowNextOnionFrames)
+                {
+                    int nextIndex = Project.ActiveFrameIndex + distance;
+                    if (nextIndex < Project.Frames.Count)
+                        DrawTintedFrame(graphics, Project.Frames[nextIndex], bounds, NextOnionTint, opacity);
+                }
+            }
+        }
+
+        private void DrawTintedFrame(Graphics graphics, PixelFrame frame, RectangleF bounds, Color tint, byte opacity)
+        {
+            if (opacity == 0) return;
+            foreach (PixelLayer layer in frame.Layers)
+            {
+                if (!layer.Visible || layer.Opacity == 0) continue;
+                var matrix = new ColorMatrix
+                {
+                    Matrix00 = 0,
+                    Matrix11 = 0,
+                    Matrix22 = 0,
+                    Matrix33 = layer.Opacity / 255f * opacity / 255f,
+                    Matrix40 = tint.R / 255f,
+                    Matrix41 = tint.G / 255f,
+                    Matrix42 = tint.B / 255f
+                };
+                using var attributes = new ImageAttributes();
+                attributes.SetColorMatrix(matrix);
+                graphics.DrawImage(layer.Image,
+                    [new PointF(bounds.Left, bounds.Top), new PointF(bounds.Right, bounds.Top),
+                        new PointF(bounds.Left, bounds.Bottom)],
+                    new RectangleF(0, 0, Project.Width, Project.Height), GraphicsUnit.Pixel, attributes);
+            }
+        }
+
+        protected override void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds)
+        {
+            if (!movingWholeLayer || !ReferenceEquals(layer, Project.ActiveLayer) || movingPreview is null)
+            {
+                base.DrawProjectLayer(graphics, layer, bounds);
+                return;
+            }
+            if (!layer.Visible || layer.Opacity == 0) return;
+
+            float scale = bounds.Width / Project.Width;
+            float left = bounds.Left + moveOffset.X * scale;
+            float top = bounds.Top + moveOffset.Y * scale;
+            var destination = new RectangleF(left, top, bounds.Width, bounds.Height);
+            var matrix = new ColorMatrix { Matrix33 = layer.Opacity / 255f };
+            using var attributes = new ImageAttributes();
+            attributes.SetColorMatrix(matrix);
+            GraphicsState state = graphics.Save();
+            try
+            {
+                graphics.SetClip(bounds);
+                graphics.DrawImage(movingPreview,
+                    [new PointF(destination.Left, destination.Top), new PointF(destination.Right, destination.Top),
+                        new PointF(destination.Left, destination.Bottom)],
+                    new RectangleF(0, 0, Project.Width, Project.Height), GraphicsUnit.Pixel, attributes);
+                foreach (var (tile, pixels) in layer.OffCanvasTiles)
+                {
+                    float tileLeft = bounds.Left + ((long)tile.X * PixelLayer.TileSize + moveOffset.X) * scale;
+                    float tileTop = bounds.Top + ((long)tile.Y * PixelLayer.TileSize + moveOffset.Y) * scale;
+                    float tileSize = PixelLayer.TileSize * scale;
+                    var tileBounds = new RectangleF(tileLeft, tileTop, tileSize, tileSize);
+                    if (!tileBounds.IntersectsWith(bounds)) continue;
+                    using Bitmap tileImage = PixelLayer.CreateTileBitmap(pixels);
+                    graphics.DrawImage(tileImage,
+                        [new PointF(tileBounds.Left, tileBounds.Top), new PointF(tileBounds.Right, tileBounds.Top),
+                            new PointF(tileBounds.Left, tileBounds.Bottom)],
+                        new RectangleF(0, 0, PixelLayer.TileSize, PixelLayer.TileSize), GraphicsUnit.Pixel, attributes);
+                }
+            }
+            finally { graphics.Restore(state); }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            RectangleF bounds = CanvasBounds();
+            float scale = bounds.Width / Project.Width;
+            if (!IsPlaybackPreview && ShowPixelGrid && scale >= 4)
+            {
+                int firstX = Math.Max(0, (int)Math.Ceiling((e.ClipRectangle.Left - bounds.Left) / scale));
+                int lastX = Math.Min(Project.Width, (int)Math.Floor((e.ClipRectangle.Right - bounds.Left) / scale));
+                int firstY = Math.Max(0, (int)Math.Ceiling((e.ClipRectangle.Top - bounds.Top) / scale));
+                int lastY = Math.Min(Project.Height, (int)Math.Floor((e.ClipRectangle.Bottom - bounds.Top) / scale));
+                using var pen = new Pen(Color.FromArgb(90, 0, 0, 0));
+                for (int x = firstX; x <= lastX; x++)
+                {
+                    float position = bounds.Left + x * scale;
+                    e.Graphics.DrawLine(pen, position, bounds.Top, position, bounds.Bottom);
+                }
+                for (int y = firstY; y <= lastY; y++)
+                {
+                    float position = bounds.Top + y * scale;
+                    e.Graphics.DrawLine(pen, bounds.Left, position, bounds.Right, position);
+                }
+            }
+            ProjectGridSettings grid = Project.GridSettings;
+            if (!IsPlaybackPreview && grid.Mode == ProjectGridMode.Isometric &&
+                (grid.Visible || grid.ShowSubdivisions) && scale > 0)
+            {
+                var documentClip = new RectangleF(
+                    (e.ClipRectangle.Left - bounds.Left) / scale,
+                    (e.ClipRectangle.Top - bounds.Top) / scale,
+                    e.ClipRectangle.Width / scale,
+                    e.ClipRectangle.Height / scale);
+                documentClip = RectangleF.Intersect(documentClip, new RectangleF(0, 0, Project.Width, Project.Height));
+                if (documentClip.Width > 0 && documentClip.Height > 0)
+                {
+                    Color color = Color.FromArgb(grid.ColorArgb);
+                    if (grid.Visible && grid.HighlightOrigin)
+                    {
+                        PointF[] diamond = IsometricGrid.GetOriginDiamond(grid)
+                            .Select(point => new PointF(bounds.Left + point.X * scale, bounds.Top + point.Y * scale)).ToArray();
+                        using var highlight = new SolidBrush(Color.FromArgb(Math.Min(55, color.A / 3), color.R, color.G, color.B));
+                        using var originPen = new Pen(Color.FromArgb(Math.Min(220, color.A + 40), color.R, color.G, color.B), 1.5f);
+                        e.Graphics.FillPolygon(highlight, diamond);
+                        e.Graphics.DrawPolygon(originPen, diamond);
+                    }
+                    using var majorPen = new Pen(color, 1);
+                    using var minorPen = new Pen(Color.FromArgb(grid.SubdivisionColorArgb), 1);
+                    foreach (GridLine line in IsometricGrid.GetLines(grid, documentClip, scale))
+                    {
+                        if (line.IsMajor ? !grid.Visible : !grid.ShowSubdivisions)
+                            continue;
+                        Pen pen = line.IsMajor ? majorPen : minorPen;
+                        e.Graphics.DrawLine(pen,
+                            bounds.Left + line.Start.X * scale, bounds.Top + line.Start.Y * scale,
+                            bounds.Left + line.End.X * scale, bounds.Top + line.End.Y * scale);
+                    }
+                }
+            }
+            if (!IsPlaybackPreview && lineStart is Point start && scale > 0)
+            {
+                using var brush = new SolidBrush(Color.FromArgb(180, lineColor.R, lineColor.G, lineColor.B));
+                if (previewShape is PixelShape shape)
+                {
+                    foreach (PixelSpan span in PixelShapes.GetSpans(shape, start, lineEnd, previewFilled))
+                    {
+                        e.Graphics.FillRectangle(brush, bounds.Left + span.X * scale, bounds.Top + span.Y * scale, span.Length * scale, scale);
+                    }
+                }
+                else
+                {
+                    foreach (Point point in PixelProject.LinePixels(start, lineEnd))
+                    {
+                        e.Graphics.FillRectangle(brush, bounds.Left + point.X * scale, bounds.Top + point.Y * scale, scale, scale);
+                    }
+                }
+            }
+            if (!IsPlaybackPreview && !movingWholeLayer && selection is Rectangle selected && scale > 0)
+            {
+                if (movingSelection) selected.Offset(moveOffset);
+                if (movingSelection && movingPreview is not null)
+                {
+                    var destination = new RectangleF(bounds.Left + selected.X * scale, bounds.Top + selected.Y * scale,
+                        selected.Width * scale, selected.Height * scale);
+                    e.Graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    e.Graphics.DrawImage(movingPreview, destination);
+                }
+                var outline = new RectangleF(bounds.Left + selected.X * scale, bounds.Top + selected.Y * scale,
+                    selected.Width * scale, selected.Height * scale);
+                using var dark = new Pen(Color.Black, 1);
+                using var light = new Pen(Color.White, 1) { DashStyle = DashStyle.Dash };
+                e.Graphics.DrawRectangle(dark, outline.X, outline.Y, outline.Width, outline.Height);
+                e.Graphics.DrawRectangle(light, outline.X, outline.Y, outline.Width, outline.Height);
+            }
+        }
+
+        internal void SetSelection(Rectangle region)
+        {
+            selection = region;
+            Invalidate();
+        }
+
+        internal void ClearSelection()
+        {
+            selection = null;
+            Invalidate();
+        }
+
+        protected override RectangleF CanvasBounds()
+        {
+            if (fit)
+            {
+                return base.CanvasBounds();
+            }
+            return new RectangleF(origin.X, origin.Y, Project.Width * zoom, Project.Height * zoom);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Project is not null)
+            {
+                ViewChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        internal void FitCanvas()
+        {
+            FinishStroke();
+            fit = true;
+            Invalidate();
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        internal void SetActualSize() => SetZoom(1, new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f));
+
+        internal void ZoomAtCenter(float factor) =>
+            SetZoom(Zoom * factor, new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f));
+
+        internal void SetZoomAtCenter(float value) =>
+            SetZoom(value, new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f));
+
+        internal void ScrollTo(int value, bool horizontal)
+        {
+            RectangleF bounds = CanvasBounds();
+            zoom = bounds.Width / Project.Width;
+            origin = horizontal ? new PointF(-value, bounds.Top) : new PointF(bounds.Left, -value);
+            fit = false;
+            Invalidate();
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void SetZoom(float value, PointF anchor)
+        {
+            RectangleF bounds = CanvasBounds();
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+            {
+                return;
+            }
+            float oldZoom = bounds.Width / Project.Width;
+            float newZoom = Math.Clamp(value, 0.01f, 64f);
+            origin = new PointF(
+                anchor.X - (anchor.X - bounds.Left) * newZoom / oldZoom,
+                anchor.Y - (anchor.Y - bounds.Top) * newZoom / oldZoom);
+            zoom = newZoom;
+            fit = false;
+            Invalidate();
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (e.Delta != 0)
+            {
+                FinishStroke();
+                SetZoom(Zoom * (float)Math.Pow(1.25, e.Delta / 120.0), e.Location);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            Focus();
+            if (IsPickingOrigin && e.Button == MouseButtons.Left && TryGetPixel(e.Location, out Point originPoint))
+            {
+                ProjectGridSettings settings = Project.GridSettings;
+                Project.SetGridSettings(settings with { Origin = originPoint, Mode = ProjectGridMode.Isometric });
+                IsPickingOrigin = false;
+                Cursor = Cursors.Default;
+                return;
+            }
+            if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && (SpaceDown || IsHand)))
+            {
+                FinishStroke();
+                RectangleF bounds = CanvasBounds();
+                zoom = bounds.Width / Project.Width;
+                origin = bounds.Location;
+                fit = false;
+                panning = true;
+                panStart = e.Location;
+                Capture = true;
+                Cursor = Cursors.Hand;
+                return;
+            }
+            if (IsZoom && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right))
+            {
+                FinishStroke();
+                SetZoom(Zoom * (e.Button == MouseButtons.Left ? 1.25f : 1 / 1.25f), e.Location);
+                return;
+            }
+            if (e.Button != MouseButtons.Left)
+            {
+                return;
+            }
+            if (IsSelect)
+            {
+                Point selectionPoint = GetClampedPixel(e.Location);
+                selection = null;
+                selectionMoved = false;
+                selectionStart = selectionPoint;
+                Capture = true;
+                Invalidate();
+                return;
+            }
+            bool wholeLayer = IsMove && selection is null;
+            Point point;
+            if (wholeLayer)
+                point = GetPixelPosition(e.Location);
+            else if (!TryGetPixel(e.Location, out point))
+            {
+                return;
+            }
+            if (IsEyedropper)
+            {
+                using Bitmap composite = Project.CreateComposite();
+                ColorSampled?.Invoke(composite.GetPixel(point.X, point.Y));
+                return;
+            }
+            if (Project.ActiveLayer.Locked)
+            {
+                MessageBox.Show(this, "Unlock the selected layer before drawing.", "Layer Locked",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!Project.ActiveLayer.Visible)
+            {
+                MessageBox.Show(this, "Show the selected layer before drawing.", "Layer Hidden",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (IsMove)
+            {
+                Rectangle selected = selection ?? new Rectangle(0, 0, Project.Width, Project.Height);
+                if (!wholeLayer && !selected.Contains(point))
+                {
+                    MessageBox.Show(this, "Select an area, then drag inside it to move pixels.", "Move",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                movingWholeLayer = wholeLayer;
+                if (wholeLayer) selection = selected;
+                movingSelection = true;
+                moveStart = point;
+                moveOffset = Point.Empty;
+                movingPreview = Project.CopyRegion(selected);
+                Capture = true;
+                return;
+            }
+            if (IsLine || IsRectangle || IsEllipse)
+            {
+                point = SnapPoint(point);
+                lineStart = point;
+                lineEnd = point;
+                lineColor = DrawingColor;
+                previewShape = IsRectangle ? PixelShape.Rectangle : IsEllipse ? PixelShape.Ellipse : null;
+                previewFilled = ShapeFilled;
+                Capture = true;
+                Invalidate();
+                return;
+            }
+            if (IsFill)
+            {
+                Project.FloodFill(point, DrawingColor);
+                return;
+            }
+            point = SnapPoint(point);
+            Project.BeginStroke(IsEraser ? Color.FromArgb(0, 0, 0, 0) : DrawingColor);
+            drawing = true;
+            Capture = true;
+            previous = point;
+            Project.DrawLine(point, point);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (panning)
+            {
+                origin = new PointF(origin.X + e.X - panStart.X, origin.Y + e.Y - panStart.Y);
+                panStart = e.Location;
+                Invalidate();
+                ViewChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+            if (selectionStart is Point selectionAnchor)
+            {
+                Point end = GetClampedPixel(e.Location);
+                if (end != selectionAnchor)
+                {
+                    selectionMoved = true;
+                    selection = Rectangle.FromLTRB(Math.Min(selectionAnchor.X, end.X), Math.Min(selectionAnchor.Y, end.Y),
+                        Math.Max(selectionAnchor.X, end.X) + 1, Math.Max(selectionAnchor.Y, end.Y) + 1);
+                }
+                Invalidate();
+                return;
+            }
+            if (movingSelection && selection is Rectangle selected)
+            {
+                Point end = movingWholeLayer ? GetPixelPosition(e.Location) : GetClampedPixel(e.Location);
+                moveOffset = movingWholeLayer
+                    ? new Point(end.X - moveStart.X, end.Y - moveStart.Y)
+                    : new Point(Math.Clamp(end.X - moveStart.X, -selected.X, Project.Width - selected.Right),
+                        Math.Clamp(end.Y - moveStart.Y, -selected.Y, Project.Height - selected.Bottom));
+                Invalidate();
+                return;
+            }
+            if (lineStart is not null)
+            {
+                lineEnd = SnapPoint(GetClampedPixel(e.Location));
+                Invalidate();
+                return;
+            }
+            if (!drawing)
+            {
+                return;
+            }
+            if (TryGetPixel(e.Location, out Point point))
+            {
+                point = SnapPoint(point);
+                Project.DrawLine(previous ?? point, point);
+                previous = point;
+            }
+            else
+            {
+                previous = null;
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (panning && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Middle))
+            {
+                panning = false;
+                Capture = false;
+                Cursor = Cursors.Default;
+            }
+            else if (e.Button == MouseButtons.Left)
+            {
+                if (selectionStart is not null || movingSelection) OnMouseMove(e);
+                if (lineStart is not null) lineEnd = SnapPoint(GetClampedPixel(e.Location));
+                FinishStroke();
+            }
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (drawing && !Capture)
+            {
+                FinishStroke();
+            }
+            if (lineStart is not null && !Capture)
+            {
+                FinishStroke();
+            }
+            if ((selectionStart is not null || movingSelection) && !Capture)
+                FinishStroke();
+            if (panning && !Capture)
+            {
+                panning = false;
+                Cursor = Cursors.Default;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                FinishStroke();
+            }
+            base.Dispose(disposing);
+        }
+
+        public void FinishStroke()
+        {
+            if (selectionStart is not null)
+            {
+                selectionStart = null;
+                if (!selectionMoved) selection = null;
+                selectionMoved = false;
+                Capture = false;
+                Invalidate();
+                return;
+            }
+            if (movingSelection && selection is Rectangle selected)
+            {
+                bool moveWholeLayer = movingWholeLayer;
+                movingSelection = false;
+                Capture = false;
+                Point destination = new(selected.X + moveOffset.X, selected.Y + moveOffset.Y);
+                try
+                {
+                    if (moveWholeLayer) Project.MoveLayerContents(moveOffset);
+                    else Project.MoveRegion(selected, destination);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    MessageBox.Show(this, exception.Message, "Move", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                finally
+                {
+                    movingWholeLayer = false;
+                    movingPreview?.Dispose();
+                    movingPreview = null;
+                }
+                selection = moveWholeLayer ? null : new Rectangle(destination, selected.Size);
+                Invalidate();
+                return;
+            }
+            if (lineStart is Point start)
+            {
+                Point end = lineEnd;
+                lineStart = null;
+                Capture = false;
+                if (previewShape is PixelShape shape)
+                {
+                    Project.DrawShape(shape, start, end, previewFilled, lineColor);
+                }
+                else
+                {
+                    Project.BeginStroke(lineColor);
+                    Project.DrawLine(start, end);
+                    Project.EndStroke();
+                }
+                Invalidate();
+                return;
+            }
+            if (!drawing)
+            {
+                return;
+            }
+            drawing = false;
+            previous = null;
+            Capture = false;
+            Project.EndStroke();
+        }
+
+        private Point SnapPoint(Point point) =>
+            IsometricGrid.SnapPoint(point, Project.GridSettings, Project.Width, Project.Height);
+
+        private Point GetClampedPixel(Point position)
+        {
+            Point point = GetPixelPosition(position);
+            return new Point(Math.Clamp(point.X, 0, Project.Width - 1),
+                Math.Clamp(point.Y, 0, Project.Height - 1));
+        }
+
+        private Point GetPixelPosition(Point position)
+        {
+            RectangleF bounds = CanvasBounds();
+            if (bounds.Width <= 0 || bounds.Height <= 0) return Point.Empty;
+            int x = (int)Math.Floor((position.X - bounds.Left) * Project.Width / bounds.Width);
+            int y = (int)Math.Floor((position.Y - bounds.Top) * Project.Height / bounds.Height);
+            return new Point(x, y);
+        }
+
+        private bool TryGetPixel(Point position, out Point pixel)
+        {
+            RectangleF bounds = CanvasBounds();
+            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Contains(position))
+            {
+                int x = (int)((position.X - bounds.Left) * Project.Width / bounds.Width);
+                int y = (int)((position.Y - bounds.Top) * Project.Height / bounds.Height);
+                pixel = new Point(Math.Min(x, Project.Width - 1), Math.Min(y, Project.Height - 1));
+                return true;
+            }
+            pixel = Point.Empty;
+            return false;
+        }
+    }
+}

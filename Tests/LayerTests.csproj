@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\PixelProject.cs" Link="PixelProject.cs" />
+    <Compile Include="..\PixelShapes.cs" Link="PixelShapes.cs" />
+    <Compile Include="..\IsometricGrid.cs" Link="IsometricGrid.cs" />
+    <Compile Include="..\PixelProjectFile.cs" Link="PixelProjectFile.cs" />
+    <Compile Include="..\AnimationExport.cs" Link="AnimationExport.cs" />
+    <Compile Include="..\WorkspaceDocking.cs" Link="WorkspaceDocking.cs" />
+    <Compile Include="..\AtomicFile.cs" Link="AtomicFile.cs" />
+    <Compile Include="..\RecoveryStore.cs" Link="RecoveryStore.cs" />
+    <Compile Include="..\PaletteStore.cs" Link="PaletteStore.cs" />
+    <Compile Include="..\ColorPickerControl.cs" Link="ColorPickerControl.cs" />
+    <Compile Include="..\Form1.cs" Link="Form1.cs" />
+    <Compile Include="..\Form1.Designer.cs" Link="Form1.Designer.cs" />
+    <Compile Include="..\RecentProjectStore.cs" Link="RecentProjectStore.cs" />
+    <EmbeddedResource Include="..\Assets\Zbit.ico" LogicalName="Z_Bit.Assets.Zbit.ico" />
+    <EmbeddedResource Include="..\Assets\ZbitLogo.png" LogicalName="Z_Bit.Assets.ZbitLogo.png" />
+  </ItemGroup>
+</Project>

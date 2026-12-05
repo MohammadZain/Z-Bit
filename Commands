@@ -1,0 +1,81 @@
+Run these commands from the project folder in PowerShell.
+
+Build the Debug configuration:
+dotnet build .\Z-Bit.csproj --configuration Debug
+
+Run the layer tests:
+dotnet run --project .\Tests\LayerTests.csproj --configuration Debug
+
+Run the app in the Debug configuration:
+dotnet run --project .\Z-Bit.csproj --configuration Debug
+
+Debug in VS Code:
+Open the project folder, set breakpoints, and use the Zbit (Debug)
+configuration in Run and Debug (F5). This launches Zbit's executable so
+Windows uses its application icon.
+Install the C# Dev Kit extension if prompted.
+
+Manual smoke test:
+Run the app and confirm the Zbit logo and window icon appear. Create a project,
+try both Standard and Isometric modes, including the 64 x 32, 128 x 64, and
+96 x 48 presets and a custom tile size. Open Grid settings, change origin
+coordinates and main/subdivision line colors and opacities, try equal and
+independent horizontal and vertical subdivisions, and toggle the main grid and
+subdivisions independently, including subdivisions-only display.
+Test Off, Pixel, Tile, and Subdivision snap modes by drawing at several zoom
+levels. Pick an origin by clicking the
+canvas. Confirm the origin tile, diamond grid, and subdivisions remain aligned
+while zooming, panning, resizing, and reopening the saved project. Switch back
+to Standard mode and confirm only Off and Pixel snapping are available and the
+isometric overlay is hidden. Grid overlays must not appear in exported PNGs.
+draw with the pencil, erase pixels, sample a color with the eyedropper, and test
+line, fill, outlined and filled rectangle and ellipse tools with Undo and Redo.
+Drag with Select to choose a rectangular area, then drag inside it with Move.
+The dashed border previews the move; release commits it as one undoable edit.
+With no selection, Move drags the entire active layer; content is clipped at
+the canvas edges and the move is undoable. Selection moves stay within the
+canvas. Copy and Paste (Ctrl+C / Ctrl+V) use the
+clipboard; paste starts at the selection's top-left or at (0,0), and is clipped
+to the canvas. Transparent pixels replace destination pixels. Ctrl+A selects
+the canvas and Ctrl+D deselects. Selection outlines are not artwork. The
+selection identifies pixels for Move and Copy; it does not restrict drawing.
+Use the color field and hue strip, enter valid and invalid hex colors, switch and
+swap foreground/background colors, add and remove palette swatches, and restart
+the app to verify the palette persists.
+Add, rename, duplicate, reorder, hide, lock, adjust opacity, merge, and delete
+layers; check Undo and Redo across layer and drawing operations.
+Use the horizontal thumbnail timeline to add, duplicate, rename, reorder, and
+delete frames; scroll horizontally to reach later frames;
+verify frame thumbnails update after editing, frame names, and durations;
+copy a frame's contents into another and confirm layer state copies while the
+destination name/duration remain, then verify Undo and Redo;
+edit different frames independently, set their durations, and preview with
+Play/Pause, Loop, and playback-speed controls. Confirm the preview hides grid
+and selection overlays. Enable onion skin and verify previous/next frame tints,
+neighbor count, opacity, and frame-boundary behavior; confirm overlays never
+change exported artwork. Zoom the transparency checkerboard at both integer and
+fractional scales and verify its one-document-pixel cells stay crisp. Save and
+reopen to verify frame artwork and layer state persist.
+Check mouse-wheel zoom without modifiers, fit, actual size, scrollbars,
+the pixel grid, and panning with Space, the Hand tool, or middle mouse button.
+Save a layered .zbit project, close the app, and open it again to verify its layers.
+Export a PNG with transparency and at an integer scale, and with a solid background.
+Confirm it contains artwork, not the checkerboard or editing overlays.
+Export an animated GIF and verify frame order, delays, and transparent pixels.
+Export a sprite sheet at multiple columns and an integer scale; verify frame
+positions, dimensions, transparent padding, and the companion JSON metadata.
+Export all frames to a folder; confirm each named frame becomes its own PNG,
+safe names retain their spelling, unsafe names are confirmed before sanitizing,
+duplicate names stop the batch, existing files require overwrite confirmation,
+and progress plus per-file failures are reported.
+Wait for an unsaved project to autosave, then end the app unexpectedly and
+reopen it; choose Recover All and confirm the recovered project is marked edited
+and can be saved. Also test Discard All and Later, and confirm a successful
+normal save removes that project's recovery entry. Saved recent projects and
+thumbnails persist across app restarts. Remove only
+removes the recent entry; Delete also deletes the project file after confirmation.
+Drag panel tabs between left, right, and bottom docking zones; drag a docked
+panel outside the zones to float it, then drag it back to dock. Move and resize
+floating panels, and use Reset Workspace to restore the default panel
+arrangement. Verify Workspace Preferences changes docking locations and that
+locations and floating bounds persist after restarting.

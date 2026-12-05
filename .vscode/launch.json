@@ -1,0 +1,15 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Zbit (Debug)",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build Zbit",
+            "program": "${workspaceFolder}\\bin\\Debug\\net10.0-windows\\Z-Bit.exe",
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole",
+            "stopAtEntry": false
+        }
+    ]
+}
