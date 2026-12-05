@@ -395,6 +395,37 @@ internal sealed class PixelProject : IDisposable
         ApplyRegion(source, target, region);
     }
 
+    public void DeleteRegion(Rectangle region)
+    {
+        EnsureEditable();
+        EnsureNoStroke();
+        ValidateRegion(region);
+        int[] before = new int[checked(region.Width * region.Height)];
+        int[] after = new int[before.Length];
+        bool changed;
+
+        BitmapData data = Image.LockBits(region, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < region.Height; y++)
+                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), before, y * region.Width, region.Width);
+            changed = before.Any(pixel => pixel != 0);
+            if (changed)
+            {
+                for (int y = 0; y < region.Height; y++)
+                    Marshal.Copy(after, y * region.Width, IntPtr.Add(data.Scan0, y * data.Stride), region.Width);
+            }
+        }
+        finally { Image.UnlockBits(data); }
+
+        if (!changed) return;
+        long newRevision = ++nextRevision;
+        undo.Push(new RegionEdit(Image, region, before, after, revision, newRevision));
+        revision = newRevision;
+        DiscardRedo();
+        MarkEdited();
+    }
+
     public void MoveLayerContents(Point offset)
     {
         EnsureEditable();

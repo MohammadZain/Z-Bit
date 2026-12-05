@@ -850,8 +850,6 @@ public partial class Form1 : Form
         saveButton.Text = "";
         saveButton.AccessibleName = "Save project";
         SetToolbarIcon(saveButton, "save");
-        var zoomOut = CreateButton("-");
-        var zoomIn = CreateButton("+");
         var zoomBox = new ComboBox
         {
             Width = 85,
@@ -861,6 +859,7 @@ public partial class Form1 : Form
             Margin = new Padding(5, 5, 5, 0)
         };
         zoomBox.Items.AddRange(["25%", "50%", "100%", "200%", "400%", "800%"]);
+        zoomBox.AccessibleName = "Canvas zoom percentage";
         var actualSize = CreateButton("1x");
         var fitCanvas = CreateButton("Fit");
         var pixelGrid = new CheckBox { Text = "Pixel grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
@@ -877,7 +876,7 @@ public partial class Form1 : Form
         snapMode.Items.AddRange(["Snap: Off", "Pixel", "Tile", "Subdivision"]);
         var gridSettingsButton = CreateButton("Grid...");
         gridSettingsButton.AutoSize = true;
-        foreach (Button button in new[] { zoomOut, zoomIn, actualSize, fitCanvas })
+        foreach (Button button in new[] { actualSize, fitCanvas })
         {
             button.AutoSize = true;
         }
@@ -933,6 +932,7 @@ public partial class Form1 : Form
         var eyedropper = CreateButton("Eyedropper");
         var fill = CreateButton("Fill");
         var zoomTool = CreateButton("Zoom");
+        zoomTool.AccessibleDescription = "Click the canvas to zoom in; Alt-click to zoom out.";
         var line = CreateButton("Line");
         var rectangle = CreateButton("Rectangle");
         var ellipse = CreateButton("Ellipse");
@@ -1105,9 +1105,7 @@ public partial class Form1 : Form
         header.Controls.Add(undoButton);
         header.Controls.Add(redoButton);
         AddToolbarSeparator();
-        header.Controls.Add(zoomOut);
         header.Controls.Add(zoomBox);
-        header.Controls.Add(zoomIn);
         header.Controls.Add(actualSize);
         header.Controls.Add(fitCanvas);
         AddToolbarSeparator();
@@ -1168,8 +1166,6 @@ public partial class Form1 : Form
         saveButton.Click += (_, _) => { canvas.FinishStroke(); SaveProject(project, false); };
         saveAsButton.Click += (_, _) => { canvas.FinishStroke(); SaveProject(project, true); };
         exportButton.Click += (_, _) => { canvas.FinishStroke(); ExportPng(project); };
-        zoomOut.Click += (_, _) => canvas.ZoomAtCenter(1 / 1.25f);
-        zoomIn.Click += (_, _) => canvas.ZoomAtCenter(1.25f);
         actualSize.Click += (_, _) => canvas.SetActualSize();
         fitCanvas.Click += (_, _) => canvas.FitCanvas();
         pixelGrid.CheckedChanged += (_, _) => { canvas.ShowPixelGrid = pixelGrid.Checked; canvas.Invalidate(); };
@@ -2370,6 +2366,22 @@ public partial class Form1 : Form
             {
                 canvas.FinishStroke();
                 canvas.ClearSelection();
+                e.SuppressKeyPress = true;
+            }
+            else if (!e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus &&
+                !hexColorBox.ContainsFocus && e.KeyCode == Keys.Delete &&
+                canvas.Selection is Rectangle selected)
+            {
+                canvas.FinishStroke();
+                try
+                {
+                    project.DeleteRegion(selected);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    MessageBox.Show(this, exception.Message, "Delete Selection",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 e.SuppressKeyPress = true;
             }
         };
@@ -4005,6 +4017,13 @@ public partial class Form1 : Form
             ViewChanged?.Invoke(this, EventArgs.Empty);
         }
 
+        private void ZoomAtPointer(Point location, Keys modifiers)
+        {
+            FinishStroke();
+            bool zoomOut = (modifiers & Keys.Alt) != 0;
+            SetZoom(Zoom * (zoomOut ? 1 / 1.25f : 1.25f), location);
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
@@ -4040,10 +4059,9 @@ public partial class Form1 : Form
                 Cursor = Cursors.Hand;
                 return;
             }
-            if (IsZoom && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right))
+            if (IsZoom && e.Button == MouseButtons.Left)
             {
-                FinishStroke();
-                SetZoom(Zoom * (e.Button == MouseButtons.Left ? 1.25f : 1 / 1.25f), e.Location);
+                ZoomAtPointer(e.Location, ModifierKeys);
                 return;
             }
             if (e.Button != MouseButtons.Left)

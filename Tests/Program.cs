@@ -163,6 +163,29 @@ using (var project = new PixelProject("Transparent selection", 3, 1))
     Check(project.CanRedo, "No-op paste cleared redo.");
 }
 
+using (var project = new PixelProject("Delete selection", 4, 2))
+{
+    Color translucent = Color.FromArgb(95, 40, 100, 220);
+    project.Image.SetPixel(0, 0, Color.Red);
+    project.Image.SetPixel(1, 0, translucent);
+    project.Image.SetPixel(3, 1, Color.Blue);
+    project.MarkSaved("delete-selection.zbit");
+    project.DeleteRegion(new Rectangle(0, 0, 2, 1));
+    Check(project.Image.GetPixel(0, 0).A == 0 && project.Image.GetPixel(1, 0).A == 0 &&
+        project.Image.GetPixel(3, 1).ToArgb() == Color.Blue.ToArgb() && project.IsDirty,
+        "Deleting a selection did not clear only its pixels.");
+    project.Undo();
+    Check(project.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(1, 0).ToArgb() == translucent.ToArgb(),
+        "Undo did not restore deleted selection pixels.");
+    project.Redo();
+    Check(project.Image.GetPixel(0, 0).A == 0 && project.Image.GetPixel(1, 0).A == 0,
+        "Redo did not reapply the deleted selection.");
+    project.MarkSaved("delete-selection.zbit");
+    project.DeleteRegion(new Rectangle(2, 0, 1, 1));
+    Check(!project.IsDirty, "Deleting a blank selection created an edit.");
+}
+
 using (var project = new PixelProject("Move whole layer", 4, 3))
 {
     project.Image.SetPixel(0, 0, Color.Green);
@@ -552,6 +575,31 @@ try
         selected = (Rectangle)canvasType.GetProperty("Selection", flags)!.GetValue(canvas)!;
         Check(selected.X > 0 && selected.Right == moveProject.Width,
             "Dragging a rectangular selection outside the canvas did not extend it to the edge.");
+        canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+        canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(5, 0, 1, 1)]);
+        var deleteKey = new KeyEventArgs(Keys.Delete);
+        typeof(Form1).GetMethod("OnKeyDown", flags)!.Invoke(moveForm, [deleteKey]);
+        Check(moveProject.Image.GetPixel(5, 0).A == 0 && deleteKey.SuppressKeyPress,
+            "Pressing Delete did not clear the selected pixels.");
+        Control toolbarButton = ControlsWithin(moveForm).Single(control => control.AccessibleName == "New project");
+        var toolbar = (ScrollableControl)toolbarButton.Parent!;
+        int zoomTools = ControlsWithin(moveForm).Count(control => control.AccessibleName == "Zoom");
+        string zoomButtonTexts = string.Join(",", toolbar.Controls.OfType<Button>()
+            .Where(button => button.AccessibleName != "New project").Select(button => button.Text));
+        Check(toolbar.Controls.OfType<Button>().Where(button => button.AccessibleName != "New project")
+                .All(button => button.Text is not ("+" or "-")) &&
+            zoomTools == 1,
+            $"Expected one canvas zoom tool without +/- buttons; found {zoomTools} tools and buttons [{zoomButtonTexts}].");
+
+        var zoomAtPointer = canvasType.GetMethod("ZoomAtPointer", flags)!;
+        float initialZoom = (float)canvasType.GetProperty("Zoom", flags)!.GetValue(canvas)!;
+        Point zoomAnchor = new((int)canvasBounds.Left, (int)canvasBounds.Top);
+        zoomAtPointer.Invoke(canvas, [zoomAnchor, Keys.None]);
+        float zoomedIn = (float)canvasType.GetProperty("Zoom", flags)!.GetValue(canvas)!;
+        zoomAtPointer.Invoke(canvas, [zoomAnchor, Keys.Alt]);
+        float zoomedBack = (float)canvasType.GetProperty("Zoom", flags)!.GetValue(canvas)!;
+        Check(zoomedIn > initialZoom && Math.Abs(zoomedBack - initialZoom) < 0.001f,
+            "Zoom click and Alt-click did not zoom in and out at the pointer.");
     }
     using (var editorProject = new PixelProject("Layout", 32, 32))
     {
