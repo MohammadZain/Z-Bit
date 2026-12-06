@@ -722,7 +722,7 @@ try
         var unattachedWorkspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         unattachedWorkspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         unattachedWorkspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 180));
@@ -791,7 +791,7 @@ try
         var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 240));
@@ -813,7 +813,7 @@ try
         ]);
         using var dockManager = new WorkspaceDockManager(owner, workspace, definitions,
             savedSideBySideWorkspace, (_, _) => { });
-        Check(workspace.ColumnStyles[0].Width == 230 && workspace.ColumnStyles[2].Width == 250 &&
+        Check(workspace.ColumnStyles[0].Width == 230 && workspace.ColumnStyles[2].Width == 270 &&
             workspace.ColumnStyles[3].Width == 200 &&
             workspace.RowStyles[1].Height == Math.Clamp(workspace.ClientSize.Height / 2, 192, 225) &&
             workspace.GetRowSpan(workspace.GetControlFromPosition(0, 0)!) == 2 &&
@@ -1345,12 +1345,23 @@ try
                 .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
             "The supplied Selection icon was not displayed as a white toolbar image.");
         foreach (string toolName in new[]
-            { "Pencil", "Eraser", "Fill bucket", "Eyedropper", "Zoom", "Rectangle", "Ellipse", "Line", "Hand / pan" })
+            {
+                "Pencil", "Eraser", "Fill bucket", "Eyedropper", "Zoom", "Rectangle",
+                "Ellipse", "Line", "Hand / pan", "Crop/Extend Tool"
+            })
         {
             var toolButton = (Button)ControlsWithin(moveForm).Single(control => control.AccessibleName == toolName);
             Check(toolButton.Image is Bitmap icon && icon.Width == 24 && icon.Height == 24,
                 $"The supplied {toolName} icon was not displayed on its toolbar button.");
         }
+        var cropExtendButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Crop/Extend Tool");
+        Check(cropExtendButton.Parent?.Controls.Count == 12 &&
+            cropExtendButton.Image is Bitmap cropExtendIcon &&
+            Enumerable.Range(0, cropExtendIcon.Width).SelectMany(x =>
+                Enumerable.Range(0, cropExtendIcon.Height).Select(y => cropExtendIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
+            "The Crop/Extend Tool button was not added to the tool grid with its supplied icon.");
         var handTool = (Button)ControlsWithin(moveForm).Single(control => control.AccessibleName == "Hand / pan");
         Rectangle handArtwork = OpaqueBounds(handTool.Image!);
         Check(Math.Abs((double)handArtwork.Width / handArtwork.Height - 404.0 / 512) < 0.1,
@@ -2010,8 +2021,8 @@ try
             panel.Controls.OfType<Label>().Any(label => label.Text == "Layers"));
         Check(layersHeader.Width == layerRows.Width && layersHeader.Right <= layersPanel.DisplayRectangle.Right,
             "The Layers heading does not fit the Layers panel width.");
-        Check(layerRowsViewport.Height >= 80,
-            "The layer list did not retain a usable area in its separate panel.");
+        Check(layerRowsViewport.Height is >= 80 and <= 100,
+            "The layer list did not fit its rows closely in the separate panel.");
         var layerButtons = (FlowLayoutPanel)controls.Single(control =>
             control.Controls.OfType<Button>().Any(button => button.Text == "Merge down"));
         Check(layerButtons.Height <= 100,
@@ -2024,23 +2035,50 @@ try
             opacitySlider.Top - opacityLabel.Bottom >= 4,
             "The layer list, action buttons, and opacity controls do not have enough vertical breathing room.");
         var visibility = (Button)controls.Single(control => control.AccessibleName == $"Toggle visibility: {baseLayer.Name}");
-        var locked = (CheckBox)controls.Single(control => control.AccessibleName == $"Toggle lock: {baseLayer.Name}");
+        var locked = (Button)controls.Single(control => control.AccessibleName == $"Toggle lock: {baseLayer.Name}");
         Control layerName = controls.Single(control => control.AccessibleName == $"Select layer: {baseLayer.Name}");
         Check(visibility.Left < locked.Left && locked.Left < layerName.Left &&
             visibility.Width >= 30 && locked.Width >= 30,
             "Layer visibility and lock buttons are not larger and positioned before the layer name.");
         Image visibleLayerIcon = visibility.Image!;
-        Check(visibleLayerIcon.Width == 24 && visibleLayerIcon.Height == 24,
-            "The layer visibility button is missing its supplied eye icon.");
+        Check(visibleLayerIcon.Width == 16 && visibleLayerIcon.Height == 16,
+            "The layer visibility icon is not a reduced 1:1 square.");
+        Image unlockedLayerIcon = locked.Image!;
+        Check(unlockedLayerIcon is Bitmap unlockedBitmap &&
+            unlockedBitmap.Width == 16 && unlockedBitmap.Height == 16 &&
+            Enumerable.Range(0, unlockedBitmap.Width).SelectMany(x =>
+                Enumerable.Range(0, unlockedBitmap.Height).Select(y => unlockedBitmap.GetPixel(x, y)))
+                .Count(color => color.A != 0) > 20,
+            "The layer lock icon is not a reduced 1:1 square.");
+        using (var withLockIcon = new Bitmap(locked.Width, locked.Height))
+        using (var withoutLockIcon = new Bitmap(locked.Width, locked.Height))
+        {
+            locked.DrawToBitmap(withLockIcon, new Rectangle(Point.Empty, withLockIcon.Size));
+            locked.Image = null;
+            locked.DrawToBitmap(withoutLockIcon, new Rectangle(Point.Empty, withoutLockIcon.Size));
+            locked.Image = unlockedLayerIcon;
+            Check(Enumerable.Range(0, withLockIcon.Width).SelectMany(x =>
+                Enumerable.Range(0, withLockIcon.Height).Select(y =>
+                    withLockIcon.GetPixel(x, y).ToArgb() != withoutLockIcon.GetPixel(x, y).ToArgb()))
+                .Count(changed => changed) > 10,
+                "The unlocked icon was not painted on its layer button.");
+        }
         visibility.PerformClick();
         Check(!baseLayer.Visible && layerUiProject.ActiveLayer == activeLayer &&
-            visibility.Image != visibleLayerIcon && visibility.Image!.Width == 24,
+            visibility.Image != visibleLayerIcon && visibility.Image!.Width == 16 &&
+            visibility.Image.Height == 16,
             "Toggling another layer's visibility changed the active layer.");
         visibility.PerformClick();
         Check(baseLayer.Visible && visibility.Image == visibleLayerIcon,
             "The layer visibility button did not restore the eye icon when shown.");
-        locked.Checked = true;
-        Check(baseLayer.Locked && layerUiProject.ActiveLayer == activeLayer,
+        locked.PerformClick();
+        Check(baseLayer.Locked && layerUiProject.ActiveLayer == activeLayer &&
+            locked.Image is Image lockedLayerIcon && lockedLayerIcon != unlockedLayerIcon &&
+            lockedLayerIcon.Width == 16 && lockedLayerIcon.Height == 16 &&
+            lockedLayerIcon is Bitmap lockedBitmap &&
+            Enumerable.Range(0, lockedBitmap.Width).SelectMany(x =>
+                Enumerable.Range(0, lockedBitmap.Height).Select(y => lockedBitmap.GetPixel(x, y)))
+                .Count(color => color.A != 0) > 20,
             "Toggling another layer's lock changed the active layer.");
         var opacity = opacitySlider;
         Check(opacity.Minimum == 0 && opacity.Maximum == 100 && opacity.Width > 100,

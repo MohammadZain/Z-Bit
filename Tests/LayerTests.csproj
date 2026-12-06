@@ -43,6 +43,9 @@
     <EmbeddedResource Include="..\Assets\Toolbar\new.png" LogicalName="Zainypix.Assets.Toolbar.new.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\hidden.png" LogicalName="Zainypix.Assets.Toolbar.hidden.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\eye.png" LogicalName="Zainypix.Assets.Toolbar.eye.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\locked.png" LogicalName="Zainypix.Assets.Toolbar.locked.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\unlocked.png" LogicalName="Zainypix.Assets.Toolbar.unlocked.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\crop-extend.png" LogicalName="Zainypix.Assets.Toolbar.crop-extend.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\plus.png" LogicalName="Zainypix.Assets.Toolbar.plus.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\swap-colors.png" LogicalName="Zainypix.Assets.Toolbar.swap-colors.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\play.png" LogicalName="Zainypix.Assets.Toolbar.play.png" />

@@ -415,8 +415,8 @@ internal sealed class WorkspaceDockManager : IDisposable
         int bottomHeight = bottomZone.HasPanels ? Math.Clamp(workspace.ClientSize.Height / 2, 192, 225) : 28;
         if (workspace.ColumnStyles[0].Width != (leftZone.HasPanels ? 230 : 28))
             workspace.ColumnStyles[0].Width = leftZone.HasPanels ? 230 : 28;
-        if (workspace.ColumnStyles[2].Width != (leftOfPreviewZone.HasPanels ? 250 : 28))
-            workspace.ColumnStyles[2].Width = leftOfPreviewZone.HasPanels ? 250 : 28;
+        if (workspace.ColumnStyles[2].Width != (leftOfPreviewZone.HasPanels ? 270 : 28))
+            workspace.ColumnStyles[2].Width = leftOfPreviewZone.HasPanels ? 270 : 28;
         if (workspace.ColumnStyles[3].Width != (rightZone.HasPanels ? 200 : 28))
             workspace.ColumnStyles[3].Width = rightZone.HasPanels ? 200 : 28;
         if (workspace.RowStyles[1].Height != bottomHeight)

@@ -255,7 +255,7 @@ Grid overlays must remain separate from sprite pixels and must not appear in nor
 
 ## 9. Right-side panels
 
-Preview remains on the right. Layers is a separate dockable panel immediately to its left by default, so both panels are visible side by side. Each can still be moved or floated separately. The Layers panel should use the available height for its layer list.
+Preview remains on the right. Layers is a separate dockable panel immediately to its left by default, so both panels are visible side by side. Each can still be moved or floated separately. The Layers panel should size its list to the visible rows, cap the viewport for large layer stacks, and keep layer actions close below it.
 
 ### 9.1 Preview panel
 

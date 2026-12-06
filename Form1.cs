@@ -1134,7 +1134,7 @@ public partial class Form1 : Form
         var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 270));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 225));
@@ -1180,6 +1180,7 @@ public partial class Form1 : Form
         var select = CreateButton("Select");
         var move = CreateButton("Move");
         var hand = CreateButton("Hand");
+        var cropExtend = CreateButton("Crop/Extend Tool");
         var copy = CreateButton("Copy");
         var paste = CreateButton("Paste");
         var deselect = CreateButton("Deselect");
@@ -1210,7 +1211,8 @@ public partial class Form1 : Form
             (rectangle, "Rectangle", "rectangle"),
             (ellipse, "Ellipse", "ellipse"),
             (line, "Line", "line"),
-            (hand, "Hand / pan", "hand")
+            (hand, "Hand / pan", "hand"),
+            (cropExtend, "Crop/Extend Tool", "crop-extend")
         };
         for (int index = 0; index < primaryTools.Length; index++)
         {
@@ -2293,7 +2295,8 @@ public partial class Form1 : Form
         int selectedLayerFrameIndex = project.ActiveFrameIndex;
         var layerDropTargets = new Dictionary<Control, PixelLayer>();
         var layerRowControls = new Dictionary<PixelLayer,
-            (Button Visibility, CheckBox Lock, Button Select, Image VisibleIcon, Image HiddenIcon)>();
+            (Button Visibility, Button Lock, Button Select, Image VisibleIcon, Image HiddenIcon,
+                Image LockedIcon, Image UnlockedIcon)>();
         void SetLayerDropEffect(DragEventArgs e)
         {
             e.Effect = e.Data?.GetDataPresent(typeof(PixelLayer)) == true
@@ -2396,12 +2399,7 @@ public partial class Form1 : Form
             int rowListWidth = Math.Max(1, layerRowsViewport.ClientSize.Width -
                 SystemInformation.VerticalScrollBarWidth - 8);
             int rowsHeight = Math.Max(38, layerRowControls.Count * 38 + 2);
-            int reservedHeight = layersSectionHeader.Height + layersSectionHeader.Margin.Vertical +
-                layerButtons.Height + layerButtons.Margin.Vertical +
-                layerOpacityLabel.Height + layerOpacityLabel.Margin.Vertical +
-                layerOpacity.Height + layerOpacity.Margin.Vertical + 8;
-            layerRowsViewport.Height = Math.Max(80,
-                layersPanel.ClientSize.Height - layersPanel.Padding.Vertical - reservedHeight);
+            layerRowsViewport.Height = Math.Min(320, Math.Max(80, rowsHeight));
             layerRows.Size = new Size(rowListWidth, rowsHeight);
             int rowWidth = Math.Max(1, layerRows.ClientSize.Width - 8);
             foreach (Control row in layerRows.Controls)
@@ -2471,26 +2469,33 @@ public partial class Form1 : Form
                             AccessibleName = $"Toggle visibility: {layer.Name}"
                         };
                         visibility.FlatAppearance.BorderColor = Color.FromArgb(75, 75, 92);
-                        Image visibleIcon = LoadToolbarImage("eye");
-                        Image hiddenIcon = LoadToolbarImage("hidden");
+                        Image visibleIcon = LoadLayerVisibilityIcon("eye");
+                        Image hiddenIcon = LoadLayerVisibilityIcon("hidden");
                         visibility.Image = layer.Visible ? visibleIcon : hiddenIcon;
                         visibility.Disposed += (_, _) =>
                         {
                             visibleIcon.Dispose();
                             hiddenIcon.Dispose();
                         };
-                        var locked = new CheckBox
+                        Image lockedIcon = LoadToolbarImage("locked");
+                        Image unlockedIcon = LoadToolbarImage("unlocked");
+                        var locked = new Button
                         {
-                            Appearance = Appearance.Button,
-                            Text = layer.Locked ? "🔒" : "🔓",
-                            TextAlign = ContentAlignment.MiddleCenter,
+                            Text = "",
+                            Image = layer.Locked ? lockedIcon : unlockedIcon,
+                            ImageAlign = ContentAlignment.MiddleCenter,
                             Dock = DockStyle.Fill,
                             Margin = new Padding(1),
-                            Font = new Font("Segoe UI Emoji", 11, FontStyle.Regular),
+                            FlatStyle = FlatStyle.Flat,
                             BackColor = ButtonColor,
                             ForeColor = ForeColor,
-                            Checked = layer.Locked,
                             AccessibleName = $"Toggle lock: {layer.Name}"
+                        };
+                        locked.FlatAppearance.BorderColor = Color.FromArgb(75, 75, 92);
+                        locked.Disposed += (_, _) =>
+                        {
+                            lockedIcon.Dispose();
+                            unlockedIcon.Dispose();
                         };
                         var select = CreateButton(layer.Name);
                         select.Dock = DockStyle.Fill;
@@ -2503,7 +2508,8 @@ public partial class Form1 : Form
                         SetIconButtonToolTips(row);
                         layerRows.Controls.Add(row);
                         layerDropTargets.Add(row, layer);
-                        layerRowControls.Add(layer, (visibility, locked, select, visibleIcon, hiddenIcon));
+                        layerRowControls.Add(layer,
+                            (visibility, locked, select, visibleIcon, hiddenIcon, lockedIcon, unlockedIcon));
                         EnableLayerDropTarget(row);
                         EnableLayerDragSource(row, layer);
                         foreach (Control control in row.Controls)
@@ -2519,9 +2525,10 @@ public partial class Form1 : Form
                                 visibility.Image = layer.Visible ? visibleIcon : hiddenIcon;
                             }
                         };
-                        locked.CheckedChanged += (_, _) =>
+                        locked.Click += (_, _) =>
                         {
-                            if (!updatingLayers) RunLayerAction(() => project.SetLayerLocked(layer, locked.Checked));
+                            if (!updatingLayers)
+                                RunLayerAction(() => project.SetLayerLocked(layer, !layer.Locked));
                         };
                         select.Click += (_, _) =>
                         {
@@ -2566,8 +2573,10 @@ public partial class Form1 : Form
                 foreach (var (layer, controls) in layerRowControls)
                 {
                     controls.Visibility.Image = layer.Visible ? controls.VisibleIcon : controls.HiddenIcon;
-                    controls.Lock.Checked = layer.Locked;
-                    controls.Lock.Text = layer.Locked ? "🔒" : "🔓";
+                    controls.Lock.Image = layer.Locked ? controls.LockedIcon : controls.UnlockedIcon;
+                    controls.Lock.BackColor = layer.Locked
+                        ? Color.FromArgb(62, 62, 78)
+                        : ButtonColor;
                     controls.Select.BackColor = layer == project.ActiveLayer
                         ? Color.FromArgb(45, 93, 160)
                         : selectedLayers.Contains(layer) ? Color.FromArgb(65, 75, 105) : ButtonColor;
@@ -4964,7 +4973,8 @@ public partial class Form1 : Form
         string? resourceName = name switch
         {
             "move" or "select" or "open" or "save" or "undo" or "redo" or "new" or "pencil" or "eraser" or "fill" or "eyedropper" or
-                "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" => name,
+                "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" or
+                    "crop-extend" => name,
                 "trash" => "rename-frame",
             "zoom" => "zoom-in",
             _ => null
@@ -4997,6 +5007,17 @@ public partial class Form1 : Form
             ?? throw new InvalidOperationException($"The {name} toolbar icon resource could not be loaded.");
         using Image source = Image.FromStream(iconStream);
         return new Bitmap(source);
+    }
+
+    private static Bitmap LoadLayerVisibilityIcon(string name)
+    {
+        using Image source = LoadToolbarImage(name);
+        var icon = new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        using Graphics graphics = Graphics.FromImage(icon);
+        graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        graphics.DrawImage(source, new Rectangle(0, 0, icon.Width, icon.Height),
+            new Rectangle(0, 0, source.Width, source.Height), GraphicsUnit.Pixel);
+        return icon;
     }
 
     private static Button CreateButton(string text) => new()
