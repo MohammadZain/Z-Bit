@@ -425,6 +425,8 @@ string recoveryOriginalPath = Path.Combine(directory, "recovery-original.zbit");
 string palettePath = Path.Combine(directory, "palette.json");
 string legacyPalettePath = Path.Combine(directory, "legacy-palette.json");
 string workspacePath = Path.Combine(directory, "workspace.json");
+string keyboardShortcutsPath = Path.Combine(directory, "keyboard-shortcuts.json");
+string keyboardShortcutBackupPath = Path.Combine(directory, KeyboardShortcutStore.SuggestedBackupFileName);
 string formStateDirectory = Path.Combine(directory, "form-state");
 string legacyPath = Path.Combine(directory, "legacy.zbit");
 string version2Path = Path.Combine(directory, "version2.zbit");
@@ -469,6 +471,55 @@ try
         restoredWorkspace.Panels.SequenceEqual(expectedWorkspace.Panels) &&
         restoredWorkspace.Window == expectedWorkspace.Window,
         "Dock and window preferences did not persist.");
+    KeyboardShortcutConfiguration shortcutDefaults = KeyboardShortcutConfiguration.CreateDefaults();
+    Check(shortcutDefaults.GetBinding("tool.pencil")?.Key == Keys.B &&
+        shortcutDefaults.GetBinding("tool.eraser")?.Key == Keys.E &&
+        shortcutDefaults.GetBinding("tool.fill")?.Key == Keys.G &&
+        shortcutDefaults.GetBinding("tool.zoom")?.Key == Keys.Z &&
+        shortcutDefaults.GetBinding("tool.move")?.Key == Keys.V,
+        "The requested default tool shortcuts were not registered.");
+    KeyboardShortcutConfiguration shortcutConflict = shortcutDefaults.Clone();
+    Check(!shortcutConflict.TrySetBinding("tool.zoom",
+        new KeyboardShortcutBinding(Keys.N, Keys.Control), out ShortcutCommandDefinition? conflict,
+        out _) && conflict?.Id == "file.new" &&
+        shortcutConflict.GetBinding("tool.zoom") == shortcutDefaults.GetBinding("tool.zoom"),
+        "Shortcut conflicts were not rejected without changing the existing configuration.");
+    KeyboardShortcutConfiguration swappedShortcuts = shortcutDefaults.Clone();
+    Check(swappedShortcuts.TrySetBinding("file.new", null, out _, out _) &&
+        swappedShortcuts.TrySetBinding("file.open", null, out _, out _) &&
+        swappedShortcuts.TrySetBinding("file.new", new KeyboardShortcutBinding(Keys.O, Keys.Control),
+            out _, out _) &&
+        swappedShortcuts.TrySetBinding("file.open", new KeyboardShortcutBinding(Keys.N, Keys.Control),
+            out _, out _),
+        "A conflict-free shortcut swap could not be prepared.");
+    var shortcutStore = new KeyboardShortcutStore(keyboardShortcutsPath);
+    shortcutStore.Save(swappedShortcuts, directory);
+    KeyboardShortcutSettings restoredShortcuts = shortcutStore.Load()
+        ?? throw new Exception("Saved keyboard shortcuts were not loaded.");
+    Check(restoredShortcuts.LastBackupDirectory == directory &&
+        restoredShortcuts.Configuration.GetBinding("file.new")?.Key == Keys.O &&
+        restoredShortcuts.Configuration.GetBinding("file.open")?.Key == Keys.N,
+        "Keyboard shortcut settings did not persist.");
+    shortcutStore.Export(keyboardShortcutBackupPath, swappedShortcuts, overwriteExisting: false);
+    using (JsonDocument shortcutBackupJson = JsonDocument.Parse(File.ReadAllText(keyboardShortcutBackupPath)))
+    {
+        JsonElement backupRoot = shortcutBackupJson.RootElement;
+        JsonElement saveBinding = backupRoot.GetProperty("bindings").EnumerateArray()
+            .Single(binding => binding.GetProperty("command").GetString() == "file.new");
+        Check(backupRoot.GetProperty("format").GetString() == "zbit-shortcuts" &&
+            backupRoot.GetProperty("formatVersion").GetInt32() == KeyboardShortcutStore.CurrentVersion &&
+            saveBinding.GetProperty("context").GetString() == "global" &&
+            saveBinding.GetProperty("keys").EnumerateArray().Select(key => key.GetString())
+                .SequenceEqual(["Ctrl", "O"]),
+            "The portable shortcut backup did not use the documented JSON format.");
+    }
+    KeyboardShortcutImport importedShortcuts = shortcutStore.Import(keyboardShortcutBackupPath);
+    Check(importedShortcuts.ShortcutCount == swappedShortcuts.GetBindings().Values.Count(binding => binding is not null) &&
+        importedShortcuts.RecognizedCount == ShortcutCommandRegistry.Commands.Count &&
+        importedShortcuts.UnknownCommands.Count == 0 &&
+        importedShortcuts.Configuration.GetBinding("file.new")?.Key == Keys.O &&
+        importedShortcuts.Configuration.GetBinding("file.open")?.Key == Keys.N,
+        "Shortcut backup import did not preserve custom bindings or handle swapped defaults.");
     var paletteStore = new PaletteStore(palettePath);
     Color[] expectedPalette = [Color.FromArgb(128, 12, 34, 56), Color.Crimson, Color.Cyan];
     UserPalette[] expectedPalettes =
@@ -655,7 +706,8 @@ try
         new RecentProjectStore(Path.Combine(formStateDirectory, "recent.json")),
         new RecoveryStore(Path.Combine(formStateDirectory, "recovery")),
         new PaletteStore(Path.Combine(formStateDirectory, "palette.json")),
-        new WorkspacePreferencesStore(Path.Combine(formStateDirectory, "workspace.json")));
+        new WorkspacePreferencesStore(Path.Combine(formStateDirectory, "workspace.json")),
+        new KeyboardShortcutStore(Path.Combine(formStateDirectory, "keyboard-shortcuts.json")));
     string savedRecentsDirectory = Path.Combine(formStateDirectory, "saved-recents");
     Directory.CreateDirectory(savedRecentsDirectory);
     string savedProjectPath = Path.Combine(savedRecentsDirectory, "Saved Project.zbit");
@@ -668,7 +720,8 @@ try
         using var recentForm = new Form1(savedRecentStore,
             new RecoveryStore(Path.Combine(savedRecentsDirectory, "recovery")),
             new PaletteStore(Path.Combine(savedRecentsDirectory, "palette.json")),
-            new WorkspacePreferencesStore(Path.Combine(savedRecentsDirectory, "workspace.json")));
+            new WorkspacePreferencesStore(Path.Combine(savedRecentsDirectory, "workspace.json")),
+            new KeyboardShortcutStore(Path.Combine(savedRecentsDirectory, "keyboard-shortcuts.json")));
         var recentProjectsForTest = (List<PixelProject>)typeof(Form1).GetField("recentProjects",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .GetValue(recentForm)!;
@@ -692,6 +745,37 @@ try
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(moveForm, [moveProject]);
         Application.DoEvents();
+        MenuStrip editorMenuStrip = ControlsWithin(moveForm).OfType<MenuStrip>().Single();
+        ToolStripMenuItem editMenuItem = editorMenuStrip.Items.OfType<ToolStripMenuItem>()
+            .Single(item => item.Text == "Edit");
+        ToolStripMenuItem preferencesMenuItem = editMenuItem.DropDownItems.OfType<ToolStripMenuItem>()
+            .Single(item => item.Text == "Preferences");
+        Check(editMenuItem.DropDownItems.OfType<ToolStripMenuItem>()
+                .Any(item => item.Text == "Keyboard Shortcuts...") &&
+            preferencesMenuItem.DropDownItems.OfType<ToolStripMenuItem>()
+                .Any(item => item.Text == "Keyboard Shortcuts...") &&
+            editorMenuStrip.Items.OfType<ToolStripMenuItem>().Single(item => item.Text == "File")
+                .DropDownItems.OfType<ToolStripMenuItem>().Any(item => item.Text == "Import Shortcuts..."),
+            "The keyboard shortcuts editor is not accessible from the Edit and File menus.");
+        bool shortcutEditorOpened = false;
+        using (var closeShortcutEditor = new System.Windows.Forms.Timer { Interval = 25 })
+        {
+            closeShortcutEditor.Tick += (_, _) =>
+            {
+                KeyboardShortcutsDialog? dialog = Application.OpenForms.Cast<Form>()
+                    .OfType<KeyboardShortcutsDialog>().FirstOrDefault();
+                if (dialog is null) return;
+                shortcutEditorOpened = ControlsWithin(dialog).OfType<TextBox>()
+                    .Any(textBox => textBox.PlaceholderText == "Search commands...") &&
+                    ControlsWithin(dialog).OfType<DataGridView>().Any(grid => grid.Columns.Count == 4);
+                closeShortcutEditor.Stop();
+                dialog.Close();
+            };
+            closeShortcutEditor.Start();
+            editMenuItem.DropDownItems.OfType<ToolStripMenuItem>()
+                .Single(item => item.Text == "Keyboard Shortcuts...").PerformClick();
+        }
+        Check(shortcutEditorOpened, "The Keyboard Shortcuts menu did not open its searchable editor.");
         Control canvas = ControlsWithin(moveForm).Single(control => control.GetType().Name == "EditorCanvas");
         Type canvasType = canvas.GetType();
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
@@ -740,6 +824,33 @@ try
             moveProject.Image.GetPixel(6, 0).A == 0,
             "Undo did not reverse the layer keyboard nudge.");
 
+        var formKeyUp = typeof(Form1).GetMethod("OnKeyUp", flags)!;
+        void CheckToolShortcut(Keys key, string propertyName)
+        {
+            var keyEvent = new KeyEventArgs(key);
+            formKeyDown.Invoke(moveForm, [keyEvent]);
+            Check(keyEvent.SuppressKeyPress &&
+                (bool)canvasType.GetProperty(propertyName, flags)!.GetValue(canvas)!,
+                $"The {key} shortcut did not select its tool.");
+        }
+        CheckToolShortcut(Keys.G, "IsFill");
+        CheckToolShortcut(Keys.Z, "IsZoom");
+        CheckToolShortcut(Keys.V, "IsMove");
+        CheckToolShortcut(Keys.E, "IsEraser");
+        CheckToolShortcut(Keys.B, "IsPencil");
+        formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Menu)]);
+        Check((bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
+            "Holding Alt while using Pencil did not temporarily select Eyedropper.");
+        Point samplePixel = ScreenPointForPixel(5, 0);
+        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, samplePixel.X, samplePixel.Y, 0)]);
+        Check((bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
+            "Sampling a color restored Pencil before Alt was released.");
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, samplePixel.X, samplePixel.Y, 0)]);
+        formKeyUp.Invoke(moveForm, [new KeyEventArgs(Keys.Menu)]);
+        Check((bool)canvasType.GetProperty("IsPencil", flags)!.GetValue(canvas)!,
+            "Releasing Alt did not restore the Pencil tool.");
+        CheckToolShortcut(Keys.V, "IsMove");
+
         PixelLayer bottomLayer = moveProject.ActiveLayer;
         bottomLayer.Image.SetPixel(0, 0, Color.White);
         moveProject.AddLayer();
@@ -753,8 +864,28 @@ try
         moveProject.AddLayer();
         PixelLayer topLayer = moveProject.ActiveLayer;
         topLayer.Image.SetPixel(0, 3, Color.Yellow);
-        canvasType.GetMethod("SetSelectedLayers", flags)!.Invoke(canvas,
-            [new[] { bottomLayer, lockedLayer, hiddenLayer, topLayer }]);
+        var autoSelect = (CheckBox)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Auto select sprite layers");
+        var autoSelectLayerAt = canvasType.GetMethod("AutoSelectLayerAt", flags)!;
+        Check(!autoSelect.Checked, "Auto Select should be off by default.");
+        autoSelectLayerAt.Invoke(canvas, [new Point(0, 0), Keys.None]);
+        Check(moveProject.ActiveLayer == topLayer,
+            "Auto Select changed the active layer while disabled and Ctrl was not held.");
+        formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.ControlKey)]);
+        Check(autoSelect.Checked,
+            "Holding Ctrl did not temporarily check Auto Select.");
+        typeof(Form1).GetMethod("OnKeyUp", flags)!.Invoke(moveForm, [new KeyEventArgs(Keys.ControlKey)]);
+        Check(!autoSelect.Checked,
+            "Auto Select remained temporarily checked after Ctrl was released.");
+        autoSelectLayerAt.Invoke(canvas, [new Point(0, 0), Keys.Control]);
+        Check(moveProject.ActiveLayer == bottomLayer,
+            "Holding Ctrl did not temporarily enable sprite-layer selection.");
+        autoSelectLayerAt.Invoke(canvas, [new Point(0, 3), Keys.Control | Keys.Shift]);
+        PixelLayer[] autoSelectedLayers = (PixelLayer[])canvasType.GetField("selectedLayersForMove", flags)!
+            .GetValue(canvas)!;
+        Check(moveProject.ActiveLayer == topLayer && autoSelectedLayers.Length == 2 &&
+            autoSelectedLayers.Contains(bottomLayer) && autoSelectedLayers.Contains(topLayer),
+            "Ctrl+Shift-click did not add the clicked sprite layer to the selection.");
         var groupNudge = new KeyEventArgs(Keys.Right);
         formKeyDown.Invoke(moveForm, [groupNudge]);
         Check(groupNudge.SuppressKeyPress &&
@@ -768,8 +899,6 @@ try
             topLayer.Image.GetPixel(0, 3).ToArgb() == Color.Yellow.ToArgb() &&
             bottomLayer.Image.GetPixel(1, 0).A == 0 && topLayer.Image.GetPixel(1, 3).A == 0,
             "Undo did not reverse the selected-layer group move as one operation.");
-        canvasType.GetMethod("SetSelectedLayers", flags)!.Invoke(canvas,
-            [new[] { bottomLayer, lockedLayer, hiddenLayer, topLayer }]);
         canvasType.GetMethod("BeginMove", flags)!.Invoke(canvas, [new Point(-1, 0), false]);
         canvasType.GetField("moveOffset", flags)!.SetValue(canvas, new Point(1, 0));
         canvasType.GetMethod("FinishStroke")!.Invoke(canvas, null);
@@ -780,6 +909,11 @@ try
             "Dragging did not move the selected visible, unlocked layers together.");
         moveProject.Undo();
         topLayer.Image.SetPixel(0, 3, Color.Transparent);
+        autoSelect.Checked = true;
+        autoSelectLayerAt.Invoke(canvas, [new Point(0, 0), Keys.None]);
+        Check(moveProject.ActiveLayer == bottomLayer,
+            "The Auto Select checkbox did not select the sprite layer under the pointer.");
+        moveProject.SelectLayer(topLayer);
 
         canvasType.GetMethod("SetZoomAtCenter", flags)!.Invoke(canvas, [4f]);
         canvasBounds = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
@@ -1078,6 +1212,15 @@ try
             duplicateLayer.Image.GetPixel(2, 2).A == 0 &&
             duplicateLayer.Image.GetPixel(4, 2).ToArgb() == Color.Red.ToArgb(),
             "Alt-dragging did not preserve the original and move the duplicate.");
+        altMoveProject.Undo();
+        Check(altMoveProject.Layers.Count == 1 && altMoveProject.ActiveLayer == originalLayer &&
+            originalLayer.Image.GetPixel(2, 2).ToArgb() == Color.Red.ToArgb(),
+            "Undo did not reverse the Alt-drag move and remove its duplicated layer.");
+        altMoveProject.Redo();
+        Check(altMoveProject.Layers.Count == 2 && altMoveProject.ActiveLayer == duplicateLayer &&
+            duplicateLayer.Image.GetPixel(2, 2).A == 0 &&
+            duplicateLayer.Image.GetPixel(4, 2).ToArgb() == Color.Red.ToArgb(),
+            "Redo did not restore the Alt-drag duplicate and its movement.");
     }
     using (var altSelectionProject = new PixelProject("Alt-drag selection copy", 10, 4))
     using (Form1 altSelectionForm = CreateTestForm())
@@ -1992,6 +2135,8 @@ finally
     if (File.Exists(palettePath)) File.Delete(palettePath);
     if (File.Exists(legacyPalettePath)) File.Delete(legacyPalettePath);
     if (File.Exists(workspacePath)) File.Delete(workspacePath);
+    if (File.Exists(keyboardShortcutsPath)) File.Delete(keyboardShortcutsPath);
+    if (File.Exists(keyboardShortcutBackupPath)) File.Delete(keyboardShortcutBackupPath);
     if (File.Exists(legacyPath)) File.Delete(legacyPath);
     if (File.Exists(version2Path)) File.Delete(version2Path);
     if (File.Exists(version3Path)) File.Delete(version3Path);

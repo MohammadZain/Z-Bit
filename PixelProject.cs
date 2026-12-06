@@ -162,6 +162,19 @@ internal sealed class PixelProject : IDisposable
     public IReadOnlyList<PixelFrame> Frames => frames;
     public int ActiveFrameIndex => activeFrameIndex;
     public PixelFrame ActiveFrame => frames[activeFrameIndex];
+    internal PixelLayer? FindTopmostVisibleLayer(Point point)
+    {
+        if (point.X < 0 || point.X >= Width || point.Y < 0 || point.Y >= Height)
+            return null;
+        for (int index = layers.Count - 1; index >= 0; index--)
+        {
+            PixelLayer layer = layers[index];
+            if (layer.Visible && layer.Opacity != 0 && layer.Image.GetPixel(point.X, point.Y).A != 0)
+                return layer;
+        }
+        return null;
+    }
+
     public ProjectGridSettings GridSettings => gridSettings;
     public DateTime LastUpdated { get; private set; }
     public bool HasEdits { get; private set; }
@@ -1019,6 +1032,30 @@ internal sealed class PixelProject : IDisposable
         undo.Push(edit);
         revision = edit.AfterRevision;
         MarkEdited();
+    }
+
+    internal void CombineLastLayerDuplicateMove(PixelLayer duplicateLayer)
+    {
+        if (undo.Count < 2) return;
+        IEdit moveEdit = undo.Pop();
+        if (moveEdit is not LayerMoveEdit layerMove || !ReferenceEquals(layerMove.Layer, duplicateLayer))
+        {
+            undo.Push(moveEdit);
+            return;
+        }
+
+        IEdit duplicateEdit = undo.Pop();
+        if (duplicateEdit is not LayerEdit layerEdit ||
+            !layerEdit.Layers.Contains(duplicateLayer) ||
+            layerEdit.AfterRevision != layerMove.BeforeRevision)
+        {
+            undo.Push(duplicateEdit);
+            undo.Push(moveEdit);
+            return;
+        }
+
+        undo.Push(new CompositeEdit(
+            [duplicateEdit, moveEdit], duplicateEdit.BeforeRevision, layerMove.AfterRevision));
     }
 
     public void MarkSaved(string path)

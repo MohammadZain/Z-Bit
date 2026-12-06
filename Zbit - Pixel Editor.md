@@ -28,6 +28,35 @@ The editor should feel familiar to users of professional image editors: a large 
 10. Provide onion-skin visualization for frame-by-frame animation.
 11. Keep artwork, grid guides, selection overlays, onion skin, and project metadata separate.
 
+### 2.1 Keyboard shortcut preferences
+
+The editor provides a searchable **Edit > Keyboard Shortcuts** page, also available from
+**Edit > Preferences > Keyboard Shortcuts**. Changes are validated for reserved keys and
+context-aware conflicts, then saved separately from artwork in
+`%LocalAppData%\Zbit\keyboard-shortcuts.json`. The initial tool bindings are **B** for Pencil,
+**E** for Eraser, **G** for Fill, **V** for Move, and **Z** for Zoom.
+
+Portable backups use the `.zbitkeys` extension and contain versioned, human-readable JSON.
+Each binding records a stable command ID, its context, and modifier/key tokens:
+
+```json
+{
+  "format": "zbit-shortcuts",
+  "formatVersion": 1,
+  "app": "Zbit - Pixel Editor",
+  "profile": "Custom",
+  "createdAt": "2026-01-01T00:00:00+00:00",
+  "bindings": [
+    { "command": "file.save", "context": "global", "keys": ["Ctrl", "S"] }
+  ]
+}
+```
+
+Backups can be imported from the shortcuts page or File menu. The editor validates and previews
+the selected file before replacing the active bindings; invalid imports leave the current setup
+unchanged. Export confirms the final full path, asks before overwriting, and offers a Copy Path
+action after a successful save.
+
 ## 3. Main editor layout
 
 Use the supplied screenshot as the default workspace reference. The layout should be clean, dark-themed, and optimized for desktop use. Panels should be resizable and collapsible; docking can be supported where practical.

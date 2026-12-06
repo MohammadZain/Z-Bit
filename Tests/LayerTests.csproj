@@ -17,6 +17,8 @@
     <Compile Include="..\RecoveryStore.cs" Link="RecoveryStore.cs" />
     <Compile Include="..\PaletteStore.cs" Link="PaletteStore.cs" />
     <Compile Include="..\ColorPickerControl.cs" Link="ColorPickerControl.cs" />
+    <Compile Include="..\KeyboardShortcuts.cs" Link="KeyboardShortcuts.cs" />
+    <Compile Include="..\KeyboardShortcutsDialog.cs" Link="KeyboardShortcutsDialog.cs" />
     <Compile Include="..\Form1.cs" Link="Form1.cs" />
     <Compile Include="..\Form1.Designer.cs" Link="Form1.Designer.cs" />
     <Compile Include="..\RecentProjectStore.cs" Link="RecentProjectStore.cs" />

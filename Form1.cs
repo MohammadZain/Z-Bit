@@ -19,6 +19,10 @@ public partial class Form1 : Form
     private readonly RecoveryStore recoveryStore;
     private readonly PaletteStore paletteStore;
     private readonly WorkspacePreferencesStore workspacePreferencesStore;
+    private readonly KeyboardShortcutStore keyboardShortcutStore;
+    private KeyboardShortcutConfiguration keyboardShortcutConfiguration =
+        KeyboardShortcutConfiguration.CreateDefaults();
+    private string? lastShortcutBackupDirectory;
     private readonly List<UserPalette> palettes = [];
     private UserPalette activePalette = null!;
     private List<Color> paletteColors => activePalette.Colors;
@@ -60,7 +64,7 @@ public partial class Form1 : Form
     }
 
     internal Form1(RecentProjectStore recentStore, RecoveryStore recoveryStore, PaletteStore paletteStore,
-        WorkspacePreferencesStore? preferencesStore = null)
+        WorkspacePreferencesStore? preferencesStore = null, KeyboardShortcutStore? shortcutsStore = null)
     {
         this.recentStore = recentStore;
         this.recoveryStore = recoveryStore;
@@ -69,6 +73,9 @@ public partial class Form1 : Form
         palettes.Add(activePalette);
         workspacePreferencesStore = preferencesStore ?? new WorkspacePreferencesStore(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit", "workspace.json"));
+        keyboardShortcutStore = shortcutsStore ?? new KeyboardShortcutStore(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit",
+            "keyboard-shortcuts.json"));
         InitializeComponent();
         BackColor = Color.FromArgb(32, 32, 46);
         ForeColor = Color.FromArgb(230, 230, 240);
@@ -133,6 +140,20 @@ public partial class Form1 : Form
             workspacePreferencesAvailable = false;
             MessageBox.Show(this, $"Could not load workspace preferences. The default layout will be used:\n{exception.Message}",
                 "Workspace Preferences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        try
+        {
+            KeyboardShortcutSettings? shortcuts = keyboardShortcutStore.Load();
+            if (shortcuts is not null)
+            {
+                keyboardShortcutConfiguration = shortcuts.Configuration;
+                lastShortcutBackupDirectory = shortcuts.LastBackupDirectory;
+            }
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not load keyboard shortcuts. The default shortcuts will be used:\n{exception.Message}",
+                "Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         RestoreWindowPreferences();
         Move += (_, _) => TrackWindowBounds();
@@ -884,6 +905,14 @@ public partial class Form1 : Form
         var fitCanvas = CreateButton("Fit");
         var pixelGrid = new CheckBox { Text = "Pixel grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
         var isometricGrid = new CheckBox { Text = "Iso grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
+        var autoSelect = new CheckBox
+        {
+            Text = "Auto Select",
+            AutoSize = true,
+            Margin = new Padding(6, 9, 3, 0),
+            AccessibleName = "Auto select sprite layers",
+            AccessibleDescription = "Automatically select the visible sprite layer under the pointer. Hold Ctrl to temporarily enable; Ctrl+Shift adds layers."
+        };
         var snapMode = new ComboBox
         {
             Width = 115,
@@ -1171,6 +1200,8 @@ public partial class Form1 : Form
         header.Controls.Add(snapMode);
         header.Controls.Add(gridSettingsButton);
         AddToolbarSeparator();
+        header.Controls.Add(autoSelect);
+        AddToolbarSeparator();
         header.Controls.Add(projectLabel);
         var viewport = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
         viewport.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -1179,6 +1210,24 @@ public partial class Form1 : Form
         viewport.RowStyles.Add(new RowStyle(SizeType.Absolute, SystemInformation.HorizontalScrollBarHeight));
         workspace.Controls.Add(viewport, 1, 0);
         canvas = new EditorCanvas(project) { Dock = DockStyle.Fill, BackColor = BackColor, Margin = Padding.Empty };
+        bool autoSelectPreference = autoSelect.Checked;
+        bool syncingAutoSelect = false;
+        void UpdateAutoSelectMode(bool controlDown)
+        {
+            bool enabled = autoSelectPreference || controlDown;
+            canvas.AutoSelectEnabled = enabled;
+            if (autoSelect.Checked == enabled) return;
+            syncingAutoSelect = true;
+            try { autoSelect.Checked = enabled; }
+            finally { syncingAutoSelect = false; }
+        }
+        autoSelect.CheckedChanged += (_, _) =>
+        {
+            if (syncingAutoSelect) return;
+            autoSelectPreference = autoSelect.Checked;
+            UpdateAutoSelectMode((Control.ModifierKeys & Keys.Control) != 0);
+        };
+        UpdateAutoSelectMode(false);
         var horizontalScroll = new HScrollBar { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
         var verticalScroll = new VScrollBar { Dock = DockStyle.Fill, Visible = false, Margin = Padding.Empty };
         viewport.Controls.Add(canvas, 0, 0);
@@ -2257,6 +2306,22 @@ public partial class Form1 : Form
                 MessageBox.Show(this, exception.Message, "Layers", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
+        canvas.AutoSelectLayerRequested += (layer, modifiers) =>
+        {
+            bool additive = (modifiers & (Keys.Control | Keys.Shift)) == (Keys.Control | Keys.Shift);
+            if (additive)
+            {
+                selectedLayers.Add(layer);
+            }
+            else
+            {
+                selectedLayers.Clear();
+                selectedLayers.Add(layer);
+            }
+            layerSelectionAnchor = layer;
+            RunLayerAction(() => project.SelectLayer(layer));
+            UpdateLayers();
+        };
         addLayer.Click += (_, _) => RunLayerAction(project.AddLayer);
         duplicateLayer.Click += (_, _) => RunLayerAction(project.DuplicateLayer);
         deleteLayer.Click += (_, _) =>
@@ -2692,8 +2757,11 @@ public partial class Form1 : Form
             projectLabel.Text = $"{project.Name}{(project.IsDirty ? " *" : "")}  -  {project.Width} x {project.Height} px  -  {modeText}  -  Frame {project.ActiveFrameIndex + 1}/{project.Frames.Count}";
             Text = $"{project.Name}{(project.IsDirty ? " *" : "")} - Z-Bit";
         }
+        bool temporaryEyedropperActive = false;
         void SelectTool(Button tool)
         {
+            if (temporaryEyedropperActive && tool != eyedropper)
+                temporaryEyedropperActive = false;
             canvas.FinishStroke();
             canvas.IsPencil = tool == pencil;
             if (!canvas.IsPencil) canvas.ResetPencilAnchor();
@@ -2710,25 +2778,37 @@ public partial class Form1 : Form
             canvas.UpdateToolCursor();
             UpdateControls();
         }
+        void RestoreTemporaryEyedropper()
+        {
+            if (!temporaryEyedropperActive) return;
+            temporaryEyedropperActive = false;
+            if (canvas.IsEyedropper)
+                SelectTool(pencil);
+        }
         foreach (Button tool in new[] { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand })
         {
-            tool.Click += (_, _) => SelectTool(tool);
+            tool.Click += (_, _) =>
+            {
+                temporaryEyedropperActive = false;
+                SelectTool(tool);
+            };
         }
         filledShape.CheckedChanged += (_, _) => canvas.ShapeFilled = filledShape.Checked;
         canvas.ColorSampled += color =>
         {
             foregroundIsActive = true;
             SetActiveColor(color);
-            SelectTool(pencil);
+            if (!temporaryEyedropperActive)
+                SelectTool(pencil);
         };
         colorButton.Click += (_, _) => ChooseActiveColor();
-        void CopySelection()
+        bool CopySelection()
         {
             canvas.FinishStroke();
             if (canvas.Selection is not Rectangle region)
             {
                 MessageBox.Show(this, "Select an area to copy.", "Copy", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
+                return false;
             }
             try
             {
@@ -2739,10 +2819,25 @@ public partial class Form1 : Form
                 data.SetData("PNG", false, png.ToArray());
                 data.SetData(DataFormats.Bitmap, true, image);
                 Clipboard.SetDataObject(data, true);
+                return true;
             }
             catch (Exception exception) when (exception is ExternalException or InvalidOperationException)
             {
                 MessageBox.Show(this, $"Could not copy to the clipboard:\n{exception.Message}", "Copy", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+        }
+        void CutSelection()
+        {
+            if (canvas.Selection is not Rectangle selected || !CopySelection()) return;
+            try
+            {
+                project.DeleteRegion(selected, canvas.SelectionMask);
+            }
+            catch (InvalidOperationException exception)
+            {
+                MessageBox.Show(this, exception.Message, "Cut",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         void PasteSelection()
@@ -2816,125 +2911,198 @@ public partial class Form1 : Form
                 ListBox or ListView or TreeView;
         }
 
-        KeyEventHandler shortcuts = (_, e) =>
+        bool IsTextInputFocused()
         {
-            if (e.Alt || e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu)
-                SetZoomModifierIcon(true);
-            if (e.KeyCode == Keys.Space && !e.Control && !e.Alt)
+            Control? focused = FindFocusedControl(this);
+            return focused is TextBoxBase or UpDownBase ||
+                focused is ComboBox combo && combo.DropDownStyle != ComboBoxStyle.DropDownList;
+        }
+
+        var shortcutMenuItems = new List<ToolStripMenuItem>();
+
+        void OpenKeyboardShortcuts()
+        {
+            using var dialog = new KeyboardShortcutsDialog(keyboardShortcutConfiguration,
+                candidate =>
+                {
+                    if (!TryApplyKeyboardShortcuts(candidate)) return false;
+                    UpdateShortcutMenuDisplays();
+                    return true;
+                }, ImportKeyboardShortcutBackup, ExportKeyboardShortcutBackup);
+            dialog.ShowDialog(this);
+        }
+
+        bool DeleteCanvasContent()
+        {
+            canvas.FinishStroke();
+            try
             {
-                canvas.SpaceDown = true;
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.N)
-            {
-                newButton.PerformClick();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.O)
-            {
-                openButton.PerformClick();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.Z)
-            {
-                UndoEdit(e.Shift);
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.Y)
-            {
-                UndoEdit(true);
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.S)
-            {
-                canvas.FinishStroke();
-                SaveProject(project, e.Shift);
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.D0)
-            {
-                canvas.FitCanvas();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && e.KeyCode == Keys.D1)
-            {
-                canvas.SetActualSize();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.C)
-            {
-                CopySelection();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.V)
-            {
-                PasteSelection();
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.A)
-            {
-                canvas.FinishStroke();
-                canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
-                e.SuppressKeyPress = true;
-            }
-            else if (e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus && e.KeyCode == Keys.D)
-            {
-                canvas.FinishStroke();
-                canvas.ClearSelection();
-                e.SuppressKeyPress = true;
-            }
-            else if (!e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus &&
-                !hexColorBox.ContainsFocus && e.KeyCode == Keys.Delete && canvas.IsMove)
-            {
-                canvas.FinishStroke();
-                try
+                if (canvas.IsMove)
                 {
                     project.DeleteLayer();
                     canvas.ClearSelection();
                 }
-                catch (InvalidOperationException exception)
-                {
-                    MessageBox.Show(this, exception.Message, "Delete Layer",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-                e.SuppressKeyPress = true;
-            }
-            else if (!e.Control && !e.Alt && !zoomBox.ContainsFocus && !layerOpacity.ContainsFocus &&
-                !hexColorBox.ContainsFocus && e.KeyCode == Keys.Delete &&
-                canvas.Selection is Rectangle selected)
-            {
-                canvas.FinishStroke();
-                try
+                else if (canvas.Selection is Rectangle selected)
                 {
                     project.DeleteRegion(selected, canvas.SelectionMask);
                 }
-                catch (InvalidOperationException exception)
+                else
                 {
-                    MessageBox.Show(this, exception.Message, "Delete Selection",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
                 }
+            }
+            catch (InvalidOperationException exception)
+            {
+                MessageBox.Show(this, exception.Message,
+                    canvas.IsMove ? "Delete Layer" : "Delete Selection",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            return true;
+        }
+
+        bool DispatchShortcut(ShortcutCommandDefinition command)
+        {
+            switch (command.Id)
+            {
+                case "file.new": newButton.PerformClick(); break;
+                case "file.open": openButton.PerformClick(); break;
+                case "file.save": canvas.FinishStroke(); SaveProject(project, false); break;
+                case "file.saveAs": canvas.FinishStroke(); SaveProject(project, true); break;
+                case "file.close": backButton.PerformClick(); break;
+                case "file.exportPng": exportButton.PerformClick(); break;
+                case "file.exportCurrentFrame": exportButton.PerformClick(); break;
+                case "file.exportAllFrames": exportFramesButton.PerformClick(); break;
+                case "file.exportAnimation": exportAnimationButton.PerformClick(); break;
+                case "shortcuts.import":
+                    ImportAndApplyShortcuts();
+                    break;
+                case "shortcuts.export": ExportKeyboardShortcutBackup(keyboardShortcutConfiguration); break;
+                case "edit.undo": UndoEdit(false); break;
+                case "edit.redo": UndoEdit(true); break;
+                case "edit.cut": CutSelection(); break;
+                case "edit.copy": CopySelection(); break;
+                case "edit.paste": PasteSelection(); break;
+                case "edit.selectAll":
+                    canvas.FinishStroke();
+                    canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
+                    break;
+                case "edit.deselect": canvas.FinishStroke(); canvas.ClearSelection(); break;
+                case "edit.delete": return DeleteCanvasContent();
+                case "edit.preferences": ShowWorkspacePreferences(dockManager); break;
+                case "edit.keyboardShortcuts": OpenKeyboardShortcuts(); break;
+                case "tool.pencil": SelectTool(pencil); break;
+                case "tool.eraser": SelectTool(eraser); break;
+                case "tool.eyedropper": SelectTool(eyedropper); break;
+                case "tool.fill": SelectTool(fill); break;
+                case "tool.line": SelectTool(line); break;
+                case "tool.rectangle": SelectTool(rectangle); break;
+                case "tool.ellipse": SelectTool(ellipse); break;
+                case "tool.selection": SelectTool(select); break;
+                case "tool.move": SelectTool(move); break;
+                case "tool.hand": SelectTool(hand); break;
+                case "tool.zoom": SelectTool(zoomTool); break;
+                case "canvas.zoomIn": canvas.ZoomAtCenter(1.25f); break;
+                case "canvas.zoomOut": canvas.ZoomAtCenter(0.8f); break;
+                case "canvas.fit": canvas.FitCanvas(); break;
+                case "canvas.resetView": canvas.FitCanvas(); break;
+                case "canvas.actualSize": canvas.SetActualSize(); break;
+                case "canvas.snapPixel": snapMode.SelectedIndex = (int)GridSnapMode.Pixel; break;
+                case "canvas.snapTile":
+                    if (project.GridSettings.Mode != ProjectGridMode.Isometric)
+                        MessageBox.Show(this, "Tile snapping requires an isometric grid.",
+                            "Grid Snap", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else
+                        snapMode.SelectedIndex = (int)GridSnapMode.Tile;
+                    break;
+                case "canvas.snapSubdivision":
+                    if (project.GridSettings.Mode != ProjectGridMode.Isometric)
+                        MessageBox.Show(this, "Subdivision snapping requires an isometric grid.",
+                            "Grid Snap", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    else
+                        snapMode.SelectedIndex = (int)GridSnapMode.Subdivision;
+                    break;
+                case "canvas.nudgeLeft": return canvas.IsMove && NudgeCanvas(new Point(-1, 0));
+                case "canvas.nudgeRight": return canvas.IsMove && NudgeCanvas(new Point(1, 0));
+                case "canvas.nudgeUp": return canvas.IsMove && NudgeCanvas(new Point(0, -1));
+                case "canvas.nudgeDown": return canvas.IsMove && NudgeCanvas(new Point(0, 1));
+                case "view.pixelGrid": pixelGrid.Checked = !pixelGrid.Checked; break;
+                case "view.mainGrid":
+                    if (project.GridSettings.Mode == ProjectGridMode.Isometric)
+                        isometricGrid.Checked = !isometricGrid.Checked;
+                    else
+                        pixelGrid.Checked = !pixelGrid.Checked;
+                    break;
+                case "view.isometricGrid": isometricGrid.Checked = !isometricGrid.Checked; break;
+                case "grid.cycleSnap": snapMode.SelectedIndex = (snapMode.SelectedIndex + 1) % snapMode.Items.Count; break;
+                case "layer.add": addLayer.PerformClick(); break;
+                case "layer.duplicate": duplicateLayer.PerformClick(); break;
+                case "layer.delete": deleteLayer.PerformClick(); break;
+                case "layer.moveUp": layerUp.PerformClick(); break;
+                case "layer.moveDown": layerDown.PerformClick(); break;
+                case "layer.toggleVisibility":
+                    if (layerRowControls.TryGetValue(project.ActiveLayer, out var controls))
+                        controls.Visibility.PerformClick();
+                    break;
+                case "frame.add": addFrame.PerformClick(); break;
+                case "frame.duplicate": duplicateFrame.PerformClick(); break;
+                case "frame.delete": deleteFrame.PerformClick(); break;
+                case "frame.previous": previousFrame.PerformClick(); break;
+                case "frame.next": nextFrame.PerformClick(); break;
+                case "animation.playPause": playPause.PerformClick(); break;
+                case "animation.toggleOnionSkin": onionSkinEnabled.Checked = !onionSkinEnabled.Checked; break;
+                default: return false;
+            }
+            return true;
+        }
+
+        bool NudgeCanvas(Point offset)
+        {
+            try
+            {
+                canvas.NudgeMove(offset);
+                return true;
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                MessageBox.Show(this, exception.Message, "Move",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return true;
+            }
+        }
+
+        KeyEventHandler shortcuts = (sender, e) =>
+        {
+            if (e.KeyCode is Keys.ControlKey or Keys.LControlKey or Keys.RControlKey)
+                UpdateAutoSelectMode(true);
+            if (e.Alt || e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu)
+                SetZoomModifierIcon(true);
+            if ((e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu) &&
+                canvas.IsPencil && !IsArrowInputFocused(this))
+            {
+                temporaryEyedropperActive = true;
+                SelectTool(eyedropper);
+            }
+            if (e.KeyCode == Keys.Space && !e.Control && !e.Alt && !e.Shift)
+            {
+                canvas.SpaceDown = true;
                 e.SuppressKeyPress = true;
             }
-            else if (!e.Control && !e.Alt && !e.Shift && canvas.IsMove &&
-                !IsArrowInputFocused(this) &&
-                e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down)
+            else if (KeyboardShortcutBinding.TryCreate(e.KeyData, out KeyboardShortcutBinding binding, out _) &&
+                keyboardShortcutConfiguration.FindMatch(binding,
+                    timeline.ContainsFocus ? ShortcutContext.Timeline : ShortcutContext.Canvas) is
+                    ShortcutCommandDefinition command)
             {
-                Point offset = e.KeyCode switch
-                {
-                    Keys.Left => new Point(-1, 0),
-                    Keys.Right => new Point(1, 0),
-                    Keys.Up => new Point(0, -1),
-                    _ => new Point(0, 1)
-                };
-                try
-                {
-                    canvas.NudgeMove(offset);
-                }
-                catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
-                {
-                    MessageBox.Show(this, exception.Message, "Move",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
+                bool editsFocusedText = IsTextInputFocused() && command.Id is
+                    "edit.undo" or "edit.redo" or "edit.cut" or "edit.copy" or "edit.paste" or
+                    "edit.selectAll" or "edit.delete";
+                if (!editsFocusedText &&
+                    (command.Context == ShortcutContext.Global || !IsArrowInputFocused(this)) &&
+                    DispatchShortcut(command))
+                    e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.Shift && e.KeyCode == Keys.Z && !IsTextInputFocused())
+            {
+                UndoEdit(true);
                 e.SuppressKeyPress = true;
             }
         };
@@ -2946,32 +3114,76 @@ public partial class Form1 : Form
             item.Click += (_, _) => action();
             return item;
         }
+        ToolStripMenuItem ShortcutCommand(string text, string commandId, Action action)
+        {
+            ToolStripMenuItem item = Command(text, action);
+            item.Tag = commandId;
+            shortcutMenuItems.Add(item);
+            item.ShortcutKeyDisplayString = keyboardShortcutConfiguration.GetBinding(commandId)?.DisplayText ?? "";
+            return item;
+        }
+        void UpdateShortcutMenuDisplays()
+        {
+            foreach (ToolStripMenuItem item in shortcutMenuItems)
+            {
+                if (item.Tag is string commandId)
+                    item.ShortcutKeyDisplayString =
+                        keyboardShortcutConfiguration.GetBinding(commandId)?.DisplayText ?? "";
+            }
+        }
+        void ImportAndApplyShortcuts()
+        {
+            if (ImportKeyboardShortcutBackup() is KeyboardShortcutConfiguration imported &&
+                TryApplyKeyboardShortcuts(imported))
+            {
+                UpdateShortcutMenuDisplays();
+                MessageBox.Show(this, "The shortcut backup was imported and saved.",
+                    "Import Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
         var fileMenu = new ToolStripMenuItem("File");
-        fileMenu.DropDownItems.Add(Command("New...", () => newButton.PerformClick(), "Ctrl+N"));
-        fileMenu.DropDownItems.Add(Command("Open...", () => openButton.PerformClick(), "Ctrl+O"));
+        fileMenu.DropDownItems.Add(ShortcutCommand("New...", "file.new", () => newButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Open...", "file.open", () => openButton.PerformClick()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(Command("Save", () => saveButton.PerformClick(), "Ctrl+S"));
-        fileMenu.DropDownItems.Add(Command("Save As...", () => saveAsButton.PerformClick(), "Ctrl+Shift+S"));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Save", "file.save", () => saveButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Save As...", "file.saveAs", () => saveAsButton.PerformClick()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(Command("Export PNG...", () => exportButton.PerformClick()));
-        fileMenu.DropDownItems.Add(Command("Export All Frames...", () => exportFramesButton.PerformClick()));
-        fileMenu.DropDownItems.Add(Command("Export Animation...", () => exportAnimationButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Export PNG...", "file.exportPng", () => exportButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Export All Frames...", "file.exportAllFrames", () => exportFramesButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Export Animation...", "file.exportAnimation", () => exportAnimationButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Export Current Frame...", "file.exportCurrentFrame",
+            () => exportButton.PerformClick()));
         fileMenu.DropDownItems.Add(new ToolStripSeparator());
-        fileMenu.DropDownItems.Add(Command("Back to Projects", () => backButton.PerformClick()));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Import Shortcuts...", "shortcuts.import", ImportAndApplyShortcuts));
+        fileMenu.DropDownItems.Add(ShortcutCommand("Export Shortcut Backup...", "shortcuts.export",
+            () => ExportKeyboardShortcutBackup(keyboardShortcutConfiguration)));
+        fileMenu.DropDownItems.Add(new ToolStripSeparator());
+        fileMenu.DropDownItems.Add(ShortcutCommand("Close Project", "file.close", () => backButton.PerformClick()));
         fileMenu.DropDownItems.Add(Command("Exit", Close));
 
         var editMenu = new ToolStripMenuItem("Edit");
-        editMenu.DropDownItems.Add(Command("Undo", () => undoButton.PerformClick(), "Ctrl+Z"));
-        editMenu.DropDownItems.Add(Command("Redo", () => redoButton.PerformClick(), "Ctrl+Y"));
+        editMenu.DropDownItems.Add(ShortcutCommand("Undo", "edit.undo", () => undoButton.PerformClick()));
+        editMenu.DropDownItems.Add(ShortcutCommand("Redo", "edit.redo", () => redoButton.PerformClick()));
         editMenu.DropDownItems.Add(new ToolStripSeparator());
-        editMenu.DropDownItems.Add(Command("Copy", () => copy.PerformClick(), "Ctrl+C"));
-        editMenu.DropDownItems.Add(Command("Paste", () => paste.PerformClick(), "Ctrl+V"));
-        editMenu.DropDownItems.Add(Command("Select All", () =>
+        editMenu.DropDownItems.Add(ShortcutCommand("Cut", "edit.cut", CutSelection));
+        editMenu.DropDownItems.Add(ShortcutCommand("Copy", "edit.copy", () => copy.PerformClick()));
+        editMenu.DropDownItems.Add(ShortcutCommand("Paste", "edit.paste", () => paste.PerformClick()));
+        editMenu.DropDownItems.Add(ShortcutCommand("Select All", "edit.selectAll", () =>
         {
             canvas.FinishStroke();
             canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
-        }, "Ctrl+A"));
-        editMenu.DropDownItems.Add(Command("Deselect", () => deselect.PerformClick(), "Ctrl+D"));
+        }));
+        editMenu.DropDownItems.Add(ShortcutCommand("Deselect", "edit.deselect", () => deselect.PerformClick()));
+        editMenu.DropDownItems.Add(ShortcutCommand("Delete", "edit.delete", () => DeleteCanvasContent()));
+        editMenu.DropDownItems.Add(new ToolStripSeparator());
+        editMenu.DropDownItems.Add(ShortcutCommand("Keyboard Shortcuts...", "edit.keyboardShortcuts",
+            OpenKeyboardShortcuts));
+        var preferencesMenu = new ToolStripMenuItem("Preferences");
+        preferencesMenu.DropDownItems.Add(ShortcutCommand("Workspace Preferences...", "edit.preferences",
+            () => ShowWorkspacePreferences(dockManager)));
+        preferencesMenu.DropDownItems.Add(ShortcutCommand("Keyboard Shortcuts...", "edit.keyboardShortcuts",
+            OpenKeyboardShortcuts));
+        editMenu.DropDownItems.Add(preferencesMenu);
 
         var spriteMenu = new ToolStripMenuItem("Sprite");
         spriteMenu.DropDownItems.Add(Command("Grid Settings...", () => gridSettingsButton.PerformClick()));
@@ -3009,8 +3221,8 @@ public partial class Form1 : Form
         selectMenu.DropDownItems.Add(Command("Deselect", () => deselect.PerformClick(), "Ctrl+D"));
 
         var viewMenu = new ToolStripMenuItem("View");
-        viewMenu.DropDownItems.Add(Command("Fit Canvas", () => fitCanvas.PerformClick(), "Ctrl+0"));
-        viewMenu.DropDownItems.Add(Command("Actual Size", () => actualSize.PerformClick(), "Ctrl+1"));
+        viewMenu.DropDownItems.Add(ShortcutCommand("Fit Canvas", "canvas.fit", () => fitCanvas.PerformClick()));
+        viewMenu.DropDownItems.Add(ShortcutCommand("Actual Size", "canvas.actualSize", () => actualSize.PerformClick()));
         var pixelGridMenu = new ToolStripMenuItem("Pixel Grid") { CheckOnClick = true };
         pixelGridMenu.CheckedChanged += (_, _) => pixelGrid.Checked = pixelGridMenu.Checked;
         var isometricGridMenu = new ToolStripMenuItem("Isometric Grid") { CheckOnClick = true };
@@ -3033,12 +3245,18 @@ public partial class Form1 : Form
         helpMenu.DropDownItems.Add(Command("About Zbit", () =>
             MessageBox.Show(this, "Zbit - Pixel Editor", "About Zbit",
                 MessageBoxButtons.OK, MessageBoxIcon.Information)));
+        UpdateShortcutMenuDisplays();
         menuStrip.Items.AddRange([fileMenu, editMenu, spriteMenu, layerMenu, frameMenu, selectMenu, viewMenu, helpMenu]);
 
         KeyEventHandler releaseSpace = (_, e) =>
         {
             if (e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu || !e.Alt)
+            {
                 SetZoomModifierIcon(false);
+                RestoreTemporaryEyedropper();
+            }
+            if (e.KeyCode is Keys.ControlKey or Keys.LControlKey or Keys.RControlKey)
+                UpdateAutoSelectMode((Control.ModifierKeys & Keys.Control) != 0);
             if (e.KeyCode == Keys.Space)
             {
                 canvas.SpaceDown = false;
@@ -3049,6 +3267,8 @@ public partial class Form1 : Form
         {
             canvas.SpaceDown = false;
             SetZoomModifierIcon(false);
+            RestoreTemporaryEyedropper();
+            UpdateAutoSelectMode(false);
         };
         KeyPreview = true;
         KeyDown += shortcuts;
@@ -3056,6 +3276,195 @@ public partial class Form1 : Form
         Deactivate += deactivate;
         layout.Disposed += (_, _) => { KeyDown -= shortcuts; KeyUp -= releaseSpace; Deactivate -= deactivate; KeyPreview = false; };
         Controls.Add(layout);
+    }
+
+    private bool TryApplyKeyboardShortcuts(KeyboardShortcutConfiguration configuration)
+    {
+        KeyboardShortcutConfiguration updated = configuration.Clone();
+        try
+        {
+            keyboardShortcutStore.Save(updated, lastShortcutBackupDirectory);
+            keyboardShortcutConfiguration = updated;
+            return true;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not save keyboard shortcuts:\n{exception.Message}",
+                "Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+    }
+
+    private KeyboardShortcutConfiguration? ImportKeyboardShortcutBackup()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Import Keyboard Shortcuts",
+            Filter = "Zbit shortcut backups (*.zbitkeys)|*.zbitkeys|All files (*.*)|*.*",
+            FilterIndex = 1,
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return null;
+
+        try
+        {
+            KeyboardShortcutImport imported = keyboardShortcutStore.Import(dialog.FileName);
+            string message = $"Profile: {imported.Profile}\nShortcuts included: {imported.ShortcutCount}" +
+                $"\nRecognized commands: {imported.RecognizedCount}";
+            if (imported.UnknownCommands.Count != 0)
+                message += $"\nUnknown commands ignored: {string.Join(", ", imported.UnknownCommands)}";
+            message += "\n\nReplace the current keyboard shortcut configuration?";
+            return MessageBox.Show(this, message, "Import Keyboard Shortcuts",
+                MessageBoxButtons.YesNo, imported.UnknownCommands.Count == 0
+                    ? MessageBoxIcon.Question
+                    : MessageBoxIcon.Warning) == DialogResult.Yes
+                ? imported.Configuration
+                : null;
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not import keyboard shortcuts:\n{exception.Message}",
+                "Import Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return null;
+        }
+    }
+
+    private void ExportKeyboardShortcutBackup(KeyboardShortcutConfiguration configuration)
+    {
+        string initialDirectory = lastShortcutBackupDirectory is not null &&
+            Directory.Exists(lastShortcutBackupDirectory)
+            ? lastShortcutBackupDirectory
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Export Keyboard Shortcuts",
+            Filter = "Zbit shortcut backups (*.zbitkeys)|*.zbitkeys",
+            FilterIndex = 1,
+            AddExtension = true,
+            DefaultExt = KeyboardShortcutStore.BackupExtension.TrimStart('.'),
+            FileName = KeyboardShortcutStore.SuggestedBackupFileName,
+            InitialDirectory = initialDirectory,
+            OverwritePrompt = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(dialog.FileName);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"The selected backup path is invalid:\n{exception.Message}",
+                "Export Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        if (!string.Equals(Path.GetExtension(fullPath), KeyboardShortcutStore.BackupExtension,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this, $"Shortcut backups must use the {KeyboardShortcutStore.BackupExtension} extension.",
+                "Export Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (MessageBox.Show(this, $"Save shortcut backup to this location?\n\n{fullPath}",
+            "Confirm Backup Location", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        bool overwrite = File.Exists(fullPath);
+        if (overwrite && MessageBox.Show(this, $"A file already exists at:\n\n{fullPath}\n\nReplace it?",
+            "Confirm Overwrite", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return;
+
+        try
+        {
+            keyboardShortcutStore.Export(fullPath, configuration, overwrite);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"Could not export keyboard shortcuts:\n{exception.Message}",
+                "Export Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        lastShortcutBackupDirectory = Path.GetDirectoryName(fullPath);
+        try
+        {
+            keyboardShortcutStore.Save(keyboardShortcutConfiguration, lastShortcutBackupDirectory);
+        }
+        catch (Exception exception) when (IsProjectFileError(exception))
+        {
+            MessageBox.Show(this, $"The backup was created, but its folder could not be saved in preferences:\n{exception.Message}",
+                "Keyboard Shortcuts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        ShowShortcutBackupSaved(fullPath);
+    }
+
+    private void ShowShortcutBackupSaved(string fullPath)
+    {
+        using var dialog = new Form
+        {
+            Text = "Shortcut Backup Created",
+            BackColor = BackColor,
+            ForeColor = ForeColor,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(560, 145),
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false
+        };
+        var path = new TextBox
+        {
+            Text = fullPath,
+            ReadOnly = true,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(12)
+        };
+        var heading = new Label
+        {
+            Text = "Keyboard shortcuts were saved to:",
+            AutoSize = true,
+            Location = new Point(12, 12),
+            ForeColor = ForeColor
+        };
+        path.Location = new Point(12, 39);
+        path.Width = dialog.ClientSize.Width - 24;
+        dialog.Controls.Add(heading);
+        var actions = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 48,
+            FlowDirection = FlowDirection.RightToLeft,
+            Padding = new Padding(8)
+        };
+        var close = new Button { Text = "Done", AutoSize = true, DialogResult = DialogResult.OK };
+        var copy = new Button { Text = "Copy Path", AutoSize = true };
+        copy.Click += (_, _) =>
+        {
+            try
+            {
+                Clipboard.SetText(fullPath);
+                MessageBox.Show(dialog, "The backup path was copied to the clipboard.",
+                    "Shortcut Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception exception) when (exception is ExternalException or InvalidOperationException)
+            {
+                MessageBox.Show(dialog, $"Could not copy the path:\n{exception.Message}",
+                    "Shortcut Backup", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+        actions.Controls.Add(close);
+        actions.Controls.Add(copy);
+        dialog.Controls.Add(path);
+        dialog.Controls.Add(actions);
+        dialog.AcceptButton = close;
+        dialog.ShowDialog(this);
     }
 
     private void ShowWorkspacePreferences(WorkspaceDockManager dockManager)
@@ -4273,6 +4682,7 @@ public partial class Form1 : Form
         private bool movingSelection;
         private bool movingWholeLayer;
         private bool duplicateWholeLayerOnMove;
+        private bool duplicateWholeLayerUndo;
         private bool duplicateSelectionOnMove;
         private Bitmap? movingPreview;
         private Dictionary<PixelLayer, Bitmap>? movingLayerPreviews;
@@ -4312,6 +4722,8 @@ public partial class Form1 : Form
         internal bool IsSelect { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsMove { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool AutoSelectEnabled { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsZoom { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -4417,6 +4829,16 @@ public partial class Form1 : Form
 
         internal event EventHandler? ViewChanged;
         internal event Action<Color>? ColorSampled;
+        internal event Action<PixelLayer, Keys>? AutoSelectLayerRequested;
+
+        internal void AutoSelectLayerAt(Point point, Keys modifiers)
+        {
+            if (!IsMove || selection is not null ||
+                (!AutoSelectEnabled && (modifiers & Keys.Control) == 0))
+                return;
+            if (Project.FindTopmostVisibleLayer(point) is PixelLayer layer)
+                AutoSelectLayerRequested?.Invoke(layer, modifiers);
+        }
 
         protected override void DrawFrameOverlays(Graphics graphics, RectangleF bounds)
         {
@@ -4958,7 +5380,9 @@ public partial class Form1 : Form
             }
             if (IsMove)
             {
-                BeginMove(point, (ModifierKeys & Keys.Alt) != 0);
+                Keys modifiers = ModifierKeys;
+                AutoSelectLayerAt(point, modifiers);
+                BeginMove(point, (modifiers & Keys.Alt) != 0);
                 return;
             }
             if (Project.ActiveLayer.Locked)
@@ -5092,6 +5516,7 @@ public partial class Form1 : Form
             }
             movingWholeLayer = wholeLayer;
             duplicateWholeLayerOnMove = wholeLayer && altDrag;
+            duplicateWholeLayerUndo = false;
             duplicateSelectionOnMove = !wholeLayer && altDrag;
             if (wholeLayer) selection = selected;
             UpdateSelectionAnimation();
@@ -5138,6 +5563,7 @@ public partial class Form1 : Form
                         movingLayerPreviews.Remove(sourceLayer, out Bitmap? preview))
                         movingLayerPreviews.Add(duplicate, preview);
                     movingLayers = [duplicate];
+                    duplicateWholeLayerUndo = true;
                     duplicateWholeLayerOnMove = false;
                 }
                 moveOffset = offset;
@@ -5245,7 +5671,12 @@ public partial class Form1 : Form
                 Point destination = new(selected.X + moveOffset.X, selected.Y + moveOffset.Y);
                 try
                 {
-                    if (moveWholeLayer) Project.MoveLayersContents(layersToMove, moveOffset);
+                    if (moveWholeLayer)
+                    {
+                        Project.MoveLayersContents(layersToMove, moveOffset);
+                        if (duplicateWholeLayerUndo && layersToMove.Length == 1)
+                            Project.CombineLastLayerDuplicateMove(layersToMove[0]);
+                    }
                     else if (duplicateSelection)
                         Project.CopyRegionToSameLayer(selected, destination, selectionMask);
                     else Project.MoveRegion(selected, destination, selectionMask);
@@ -5258,6 +5689,7 @@ public partial class Form1 : Form
                 {
                     movingWholeLayer = false;
                     duplicateWholeLayerOnMove = false;
+                    duplicateWholeLayerUndo = false;
                     duplicateSelectionOnMove = false;
                     movingPreview?.Dispose();
                     movingPreview = null;
