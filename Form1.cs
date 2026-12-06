@@ -3318,6 +3318,7 @@ public partial class Form1 : Form
                     canvas.FinishStroke();
                     canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
                     break;
+                case "edit.transform": canvas.BeginTransform(); break;
                 case "edit.deselect": canvas.FinishStroke(); canvas.ClearSelection(); break;
                 case "edit.delete": return DeleteCanvasContent();
                 case "color.swap": swapColorsButton.PerformClick(); break;
@@ -3434,6 +3435,18 @@ public partial class Form1 : Form
                 canvas.SpaceDown = true;
                 e.SuppressKeyPress = true;
             }
+            else if (canvas.IsTransforming && !IsTextInputFocused() &&
+                !e.Control && !e.Alt && !e.Shift && e.KeyCode is Keys.Enter or Keys.Return)
+            {
+                canvas.CommitTransform();
+                e.SuppressKeyPress = true;
+            }
+            else if (canvas.IsTransforming && !IsTextInputFocused() &&
+                !e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Escape)
+            {
+                canvas.CancelTransform();
+                e.SuppressKeyPress = true;
+            }
             else if (KeyboardShortcutBinding.TryCreate(e.KeyData, out KeyboardShortcutBinding binding, out _) &&
                 keyboardShortcutConfiguration.FindMatch(binding,
                     timeline.ContainsFocus ? ShortcutContext.Timeline : ShortcutContext.Canvas) is
@@ -3441,7 +3454,7 @@ public partial class Form1 : Form
             {
                 bool editsFocusedText = IsTextInputFocused() && command.Id is
                     "edit.undo" or "edit.redo" or "edit.cut" or "edit.copy" or "edit.paste" or
-                    "edit.selectAll" or "edit.delete" or "color.swap";
+                    "edit.selectAll" or "edit.transform" or "edit.delete" or "color.swap";
                 if (!editsFocusedText &&
                     (command.Context == ShortcutContext.Global || !IsArrowInputFocused(this)) &&
                     DispatchShortcut(command))
@@ -3520,6 +3533,8 @@ public partial class Form1 : Form
             canvas.FinishStroke();
             canvas.SetSelection(new Rectangle(0, 0, project.Width, project.Height));
         }));
+        editMenu.DropDownItems.Add(ShortcutCommand("Free Transform", "edit.transform",
+            () => canvas.BeginTransform()));
         editMenu.DropDownItems.Add(ShortcutCommand("Deselect", "edit.deselect", () => deselect.PerformClick()));
         editMenu.DropDownItems.Add(ShortcutCommand("Delete", "edit.delete", () => DeleteCanvasContent()));
         editMenu.DropDownItems.Add(new ToolStripSeparator());
@@ -5208,6 +5223,20 @@ public partial class Form1 : Form
         private Dictionary<PixelLayer, Bitmap>? movingLayerPreviews;
         private PixelLayer[] selectedLayersForMove = [];
         private PixelLayer[] movingLayers = [];
+        private Bitmap? transformSourcePixels;
+        private Bitmap? transformSourceMask;
+        private Bitmap? transformPreview;
+        private Bitmap? transformPreviewMask;
+        private readonly ContextMenuStrip transformContextMenu = new();
+        private Rectangle transformSourceBounds;
+        private Rectangle transformBounds;
+        private Rectangle transformDragBounds;
+        private bool transformWholeLayer;
+        private bool transformFlipHorizontal;
+        private bool transformFlipVertical;
+        private bool transformMoving;
+        private TransformHandle? transformHandle;
+        private Point transformMoveStart;
         private Point moveStart;
         private Point moveOffset;
         private Point? lastPencilPoint;
@@ -5218,6 +5247,18 @@ public partial class Form1 : Form
             Replace,
             Add,
             Subtract
+        }
+
+        private enum TransformHandle
+        {
+            TopLeft,
+            Top,
+            TopRight,
+            Right,
+            BottomRight,
+            Bottom,
+            BottomLeft,
+            Left
         }
 
         private sealed class SelectionSnapshot(Rectangle? region, Bitmap? mask) : IDisposable
@@ -5247,6 +5288,8 @@ public partial class Form1 : Form
         public EditorCanvas(PixelProject project) : base(project)
         {
             Project.EditCommitted += ProjectEditCommitted;
+            transformContextMenu.Items.Add("Flip Horizontal", null, (_, _) => FlipTransform(horizontal: true));
+            transformContextMenu.Items.Add("Flip Vertical", null, (_, _) => FlipTransform(horizontal: false));
             selectionMarchTimer.Tick += (_, _) =>
             {
                 selectionMarchOffset = (selectionMarchOffset + 1) % 4;
@@ -5274,6 +5317,7 @@ public partial class Form1 : Form
         internal bool IsSelect { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsMove { get; set; }
+        internal bool IsTransforming => transformSourcePixels is not null;
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool AutoSelectEnabled { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -5585,6 +5629,22 @@ public partial class Form1 : Form
 
         protected override void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds)
         {
+            if (IsTransforming && ReferenceEquals(layer, Project.ActiveLayer))
+            {
+                float transformScale = bounds.Width / Project.Width;
+                using GraphicsPath transformedPixels = CreateTransformSourcePath(bounds, transformScale);
+                using var visibleLayer = new Region(bounds);
+                visibleLayer.Exclude(transformedPixels);
+                GraphicsState sourceState = graphics.Save();
+                try
+                {
+                    graphics.SetClip(visibleLayer, CombineMode.Replace);
+                    base.DrawProjectLayer(graphics, layer, bounds);
+                }
+                finally { graphics.Restore(sourceState); }
+                return;
+            }
+
             if (floatingSelection && ReferenceEquals(layer, Project.ActiveLayer) &&
                 movingPreview is not null && floatingSelectionOrigin is Rectangle source)
             {
@@ -5790,6 +5850,393 @@ public partial class Form1 : Form
             }
         }
 
+        internal bool BeginTransform()
+        {
+            if (IsTransforming)
+                return false;
+            if (floatingSelection && !CommitFloatingSelection())
+                return false;
+            FinishStroke();
+
+            PixelLayer layer = Project.ActiveLayer;
+            if (layer.Locked || !layer.Visible)
+            {
+                MessageBox.Show(this, layer.Locked
+                    ? "Unlock the selected layer before transforming it."
+                    : "Show the selected layer before transforming it.",
+                    "Free Transform", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+
+            Rectangle sourceBounds;
+            Bitmap? sourcePixels;
+            Bitmap? sourceMask = null;
+            bool wholeLayer = selection is null;
+            if (selection is Rectangle selected)
+            {
+                if (Rectangle.Intersect(selected, new Rectangle(0, 0, Project.Width, Project.Height)) != selected)
+                {
+                    MessageBox.Show(this, "Move the selection fully onto the canvas before transforming it.",
+                        "Free Transform", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return false;
+                }
+                sourceBounds = selected;
+                sourcePixels = selectionMask is Bitmap mask
+                    ? Project.CopyMaskedRegion(sourceBounds, mask)
+                    : Project.CopyRegionForMove(sourceBounds);
+                sourceMask = selectionMask is Bitmap currentMask ? new Bitmap(currentMask) : null;
+            }
+            else
+            {
+                if (layer.OffCanvasTiles.Count > 0)
+                {
+                    MessageBox.Show(this, "Move the selected layer fully onto the canvas before transforming it.",
+                        "Free Transform", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return false;
+                }
+                sourcePixels = Project.CopyOpaqueRegion(
+                    new Rectangle(0, 0, Project.Width, Project.Height), out sourceBounds);
+                if (sourcePixels is null)
+                {
+                    MessageBox.Show(this, "The selected layer has no visible pixels to transform.",
+                        "Free Transform", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return false;
+                }
+            }
+
+            transformSourcePixels = sourcePixels;
+            transformSourceMask = sourceMask;
+            transformSourceBounds = sourceBounds;
+            transformBounds = sourceBounds;
+            transformWholeLayer = wholeLayer;
+            transformFlipHorizontal = false;
+            transformFlipVertical = false;
+            RebuildTransformPreview();
+            UpdateTransformCursor(PointToClient(Cursor.Position));
+            Invalidate();
+            return true;
+        }
+
+        internal bool CommitTransform()
+        {
+            if (!IsTransforming || transformPreview is null)
+                return false;
+            try
+            {
+                Project.TransformRegion(Project.ActiveLayer, transformSourceBounds, transformBounds,
+                    transformPreview, transformSourceMask, transformPreviewMask);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+            {
+                MessageBox.Show(this, exception.Message, "Free Transform",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            if (transformWholeLayer)
+            {
+                selectionMask?.Dispose();
+                selectionMask = null;
+                selection = null;
+            }
+            else
+            {
+                selection = transformBounds;
+                selectionMask?.Dispose();
+                selectionMask = transformPreviewMask is null ? null : new Bitmap(transformPreviewMask);
+            }
+            ClearTransformState();
+            UpdateSelectionAnimation();
+            Invalidate();
+            return true;
+        }
+
+        internal void CancelTransform()
+        {
+            if (!IsTransforming)
+                return;
+            ClearTransformState();
+            Invalidate();
+        }
+
+        internal void FlipTransform(bool horizontal)
+        {
+            if (!IsTransforming)
+                return;
+            if (horizontal)
+                transformFlipHorizontal = !transformFlipHorizontal;
+            else
+                transformFlipVertical = !transformFlipVertical;
+            RebuildTransformPreview();
+            Invalidate();
+        }
+
+        private void ClearTransformState(bool restoreCursor = true)
+        {
+            transformSourcePixels?.Dispose();
+            transformSourcePixels = null;
+            transformSourceMask?.Dispose();
+            transformSourceMask = null;
+            transformPreview?.Dispose();
+            transformPreview = null;
+            transformPreviewMask?.Dispose();
+            transformPreviewMask = null;
+            transformHandle = null;
+            transformMoving = false;
+            transformWholeLayer = false;
+            Capture = false;
+            if (restoreCursor)
+                RestoreToolCursor();
+        }
+
+        private void RebuildTransformPreview()
+        {
+            if (transformSourcePixels is null)
+                return;
+            Bitmap? preview = null;
+            Bitmap? previewMask = null;
+            try
+            {
+                preview = ResizeTransformBitmap(transformSourcePixels, transformBounds.Size,
+                    transformFlipHorizontal, transformFlipVertical);
+                if (transformSourceMask is not null)
+                    previewMask = ResizeTransformBitmap(transformSourceMask, transformBounds.Size,
+                        transformFlipHorizontal, transformFlipVertical);
+                transformPreview?.Dispose();
+                transformPreview = preview;
+                preview = null;
+                transformPreviewMask?.Dispose();
+                transformPreviewMask = previewMask;
+                previewMask = null;
+            }
+            finally
+            {
+                preview?.Dispose();
+                previewMask?.Dispose();
+            }
+        }
+
+        private static Bitmap ResizeTransformBitmap(
+            Bitmap source, Size destinationSize, bool flipHorizontal, bool flipVertical)
+        {
+            using var oriented = new Bitmap(source);
+            if (flipHorizontal && flipVertical)
+                oriented.RotateFlip(RotateFlipType.RotateNoneFlipXY);
+            else if (flipHorizontal)
+                oriented.RotateFlip(RotateFlipType.RotateNoneFlipX);
+            else if (flipVertical)
+                oriented.RotateFlip(RotateFlipType.RotateNoneFlipY);
+
+            var result = new Bitmap(destinationSize.Width, destinationSize.Height, PixelFormat.Format32bppArgb);
+            try
+            {
+                using Graphics graphics = Graphics.FromImage(result);
+                graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                graphics.DrawImage(oriented, new Rectangle(Point.Empty, destinationSize),
+                    new Rectangle(0, 0, oriented.Width, oriented.Height), GraphicsUnit.Pixel);
+                return result;
+            }
+            catch
+            {
+                result.Dispose();
+                throw;
+            }
+        }
+
+        private Point GetTransformHandlePoint(Point location)
+        {
+            RectangleF bounds = CanvasBounds();
+            float scale = bounds.Width / Project.Width;
+            int x = Math.Clamp((int)Math.Floor((location.X - bounds.Left) / scale), 0, Project.Width);
+            int y = Math.Clamp((int)Math.Floor((location.Y - bounds.Top) / scale), 0, Project.Height);
+            return new Point(x, y);
+        }
+
+        private PointF[] GetTransformHandlePoints()
+        {
+            RectangleF canvas = CanvasBounds();
+            float scale = canvas.Width / Project.Width;
+            float left = canvas.Left + transformBounds.Left * scale;
+            float top = canvas.Top + transformBounds.Top * scale;
+            float right = canvas.Left + transformBounds.Right * scale;
+            float bottom = canvas.Top + transformBounds.Bottom * scale;
+            float middleX = (left + right) / 2;
+            float middleY = (top + bottom) / 2;
+            return
+            [
+                new(left, top), new(middleX, top), new(right, top), new(right, middleY),
+                new(right, bottom), new(middleX, bottom), new(left, bottom), new(left, middleY)
+            ];
+        }
+
+        private TransformHandle? GetTransformHandleAt(Point location)
+        {
+            PointF[] handles = GetTransformHandlePoints();
+            for (int i = 0; i < handles.Length; i++)
+            {
+                float dx = location.X - handles[i].X;
+                float dy = location.Y - handles[i].Y;
+                if (dx * dx + dy * dy <= 64)
+                    return (TransformHandle)i;
+            }
+            return null;
+        }
+
+        private void UpdateTransformCursor(Point location)
+        {
+            Cursor = GetTransformHandleAt(location) switch
+            {
+                TransformHandle.TopLeft or TransformHandle.BottomRight => Cursors.SizeNWSE,
+                TransformHandle.TopRight or TransformHandle.BottomLeft => Cursors.SizeNESW,
+                TransformHandle.Top or TransformHandle.Bottom => Cursors.SizeNS,
+                TransformHandle.Left or TransformHandle.Right => Cursors.SizeWE,
+                _ when IsInsideTransformBounds(location) => Cursors.SizeAll,
+                _ => Cursors.Default
+            };
+        }
+
+        private bool IsInsideTransformBounds(Point location)
+        {
+            RectangleF canvas = CanvasBounds();
+            float scale = canvas.Width / Project.Width;
+            var bounds = new RectangleF(
+                canvas.Left + transformBounds.Left * scale,
+                canvas.Top + transformBounds.Top * scale,
+                transformBounds.Width * scale,
+                transformBounds.Height * scale);
+            return bounds.Contains(location);
+        }
+
+        private void UpdateTransformBounds(Point point)
+        {
+            Rectangle start = transformDragBounds;
+            int left = start.Left;
+            int top = start.Top;
+            int right = start.Right;
+            int bottom = start.Bottom;
+            switch (transformHandle)
+            {
+                case TransformHandle.TopLeft:
+                    left = Math.Clamp(point.X, 0, right - 1);
+                    top = Math.Clamp(point.Y, 0, bottom - 1);
+                    break;
+                case TransformHandle.Top:
+                    top = Math.Clamp(point.Y, 0, bottom - 1);
+                    break;
+                case TransformHandle.TopRight:
+                    right = Math.Clamp(point.X, left + 1, Project.Width);
+                    top = Math.Clamp(point.Y, 0, bottom - 1);
+                    break;
+                case TransformHandle.Right:
+                    right = Math.Clamp(point.X, left + 1, Project.Width);
+                    break;
+                case TransformHandle.BottomRight:
+                    right = Math.Clamp(point.X, left + 1, Project.Width);
+                    bottom = Math.Clamp(point.Y, top + 1, Project.Height);
+                    break;
+                case TransformHandle.Bottom:
+                    bottom = Math.Clamp(point.Y, top + 1, Project.Height);
+                    break;
+                case TransformHandle.BottomLeft:
+                    left = Math.Clamp(point.X, 0, right - 1);
+                    bottom = Math.Clamp(point.Y, top + 1, Project.Height);
+                    break;
+                case TransformHandle.Left:
+                    left = Math.Clamp(point.X, 0, right - 1);
+                    break;
+                default:
+                    return;
+            }
+            transformBounds = Rectangle.FromLTRB(left, top, right, bottom);
+            RebuildTransformPreview();
+            Invalidate();
+        }
+
+        private void UpdateTransformPosition(Point point)
+        {
+            long x = (long)transformDragBounds.X + point.X - transformMoveStart.X;
+            long y = (long)transformDragBounds.Y + point.Y - transformMoveStart.Y;
+            int left = (int)Math.Clamp(x, 0, Project.Width - transformDragBounds.Width);
+            int top = (int)Math.Clamp(y, 0, Project.Height - transformDragBounds.Height);
+            transformBounds = new Rectangle(left, top, transformDragBounds.Width, transformDragBounds.Height);
+            RebuildTransformPreview();
+            Invalidate();
+        }
+
+        private void ShowTransformContextMenu(Point location)
+        {
+            transformContextMenu.Show(this, location);
+        }
+
+        private void DrawTransformOverlay(Graphics graphics, RectangleF canvasBounds)
+        {
+            if (!IsTransforming || transformPreview is null)
+                return;
+            float scale = canvasBounds.Width / Project.Width;
+            var destination = new RectangleF(
+                canvasBounds.Left + transformBounds.X * scale,
+                canvasBounds.Top + transformBounds.Y * scale,
+                transformBounds.Width * scale,
+                transformBounds.Height * scale);
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            using var attributes = new ImageAttributes();
+            attributes.SetColorMatrix(new ColorMatrix { Matrix33 = Project.ActiveLayer.Opacity / 255f });
+            graphics.DrawImage(transformPreview,
+                [new PointF(destination.Left, destination.Top), new PointF(destination.Right, destination.Top),
+                    new PointF(destination.Left, destination.Bottom)],
+                new RectangleF(0, 0, transformPreview.Width, transformPreview.Height),
+                GraphicsUnit.Pixel, attributes);
+
+            using var darkPen = new Pen(Color.Black, 3);
+            using var lightPen = new Pen(Color.White, 1);
+            graphics.DrawRectangle(darkPen, destination.X, destination.Y, destination.Width, destination.Height);
+            graphics.DrawRectangle(lightPen, destination.X, destination.Y, destination.Width, destination.Height);
+            const float handleSize = 8;
+            foreach (PointF point in GetTransformHandlePoints())
+            {
+                var handle = new RectangleF(point.X - handleSize / 2, point.Y - handleSize / 2,
+                    handleSize, handleSize);
+                graphics.FillRectangle(Brushes.White, handle);
+                graphics.DrawRectangle(Pens.Black, handle.X, handle.Y, handle.Width, handle.Height);
+            }
+        }
+
+        private GraphicsPath CreateTransformSourcePath(RectangleF bounds, float scale)
+        {
+            var path = new GraphicsPath();
+            if (transformSourceMask is null)
+            {
+                path.AddRectangle(new RectangleF(
+                    bounds.Left + transformSourceBounds.X * scale,
+                    bounds.Top + transformSourceBounds.Y * scale,
+                    transformSourceBounds.Width * scale,
+                    transformSourceBounds.Height * scale));
+                return path;
+            }
+
+            int[] maskPixels = ReadBitmapPixels(transformSourceMask);
+            for (int y = 0; y < transformSourceMask.Height; y++)
+            {
+                int x = 0;
+                while (x < transformSourceMask.Width)
+                {
+                    while (x < transformSourceMask.Width &&
+                        (maskPixels[y * transformSourceMask.Width + x] >> 24) == 0) x++;
+                    int runStart = x;
+                    while (x < transformSourceMask.Width &&
+                        (maskPixels[y * transformSourceMask.Width + x] >> 24) != 0) x++;
+                    if (runStart == x) continue;
+                    path.AddRectangle(new RectangleF(
+                        bounds.Left + (transformSourceBounds.X + runStart) * scale,
+                        bounds.Top + (transformSourceBounds.Y + y) * scale,
+                        (x - runStart) * scale, scale));
+                }
+            }
+            return path;
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
@@ -5866,7 +6313,8 @@ public partial class Form1 : Form
                     }
                 }
             }
-            if (!IsPlaybackPreview && !movingWholeLayer && selection is Rectangle selected && scale > 0)
+            if (!IsPlaybackPreview && !IsTransforming && !movingWholeLayer &&
+                selection is Rectangle selected && scale > 0)
             {
                 if (movingSelection) selected.Offset(moveOffset);
                 if ((movingSelection || floatingSelection) && movingPreview is not null)
@@ -5890,6 +6338,8 @@ public partial class Form1 : Form
                 selectionOperation != SelectionOperation.Replace && selectionPreview is Rectangle preview &&
                 scale > 0)
                 DrawSelectionRectangleOutline(e.Graphics, preview, bounds, scale);
+            if (!IsPlaybackPreview)
+                DrawTransformOverlay(e.Graphics, bounds);
             if (brushCursorLocation is Point cursorLocation)
                 DrawBrushCursor(e.Graphics, cursorLocation);
         }
@@ -6140,6 +6590,26 @@ public partial class Form1 : Form
             Invalidate();
             base.OnMouseDown(e);
             Focus();
+            if (IsTransforming)
+            {
+                if (e.Button == MouseButtons.Right)
+                    ShowTransformContextMenu(e.Location);
+                else if (e.Button == MouseButtons.Left &&
+                    GetTransformHandleAt(e.Location) is TransformHandle handle)
+                {
+                    transformHandle = handle;
+                    transformDragBounds = transformBounds;
+                    Capture = true;
+                }
+                else if (e.Button == MouseButtons.Left && IsInsideTransformBounds(e.Location))
+                {
+                    transformMoving = true;
+                    transformMoveStart = GetTransformHandlePoint(e.Location);
+                    transformDragBounds = transformBounds;
+                    Capture = true;
+                }
+                return;
+            }
             if (IsPickingOrigin && e.Button == MouseButtons.Left && TryGetPixel(e.Location, out Point originPoint))
             {
                 ProjectGridSettings settings = Project.GridSettings;
@@ -6401,6 +6871,14 @@ public partial class Form1 : Form
             return true;
         }
 
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            if (IsTransforming && e.Button == MouseButtons.Left &&
+                (GetTransformHandleAt(e.Location) is not null || IsInsideTransformBounds(e.Location)))
+                CommitTransform();
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (brushCursorLocation != e.Location)
@@ -6409,6 +6887,21 @@ public partial class Form1 : Form
                 Invalidate();
             }
             base.OnMouseMove(e);
+            if (transformHandle is not null)
+            {
+                UpdateTransformBounds(GetTransformHandlePoint(e.Location));
+                return;
+            }
+            if (transformMoving)
+            {
+                UpdateTransformPosition(GetTransformHandlePoint(e.Location));
+                return;
+            }
+            if (IsTransforming)
+            {
+                UpdateTransformCursor(e.Location);
+                return;
+            }
             if (panning)
             {
                 origin = new PointF(origin.X + e.X - panStart.X, origin.Y + e.Y - panStart.Y);
@@ -6482,6 +6975,22 @@ public partial class Form1 : Form
             brushCursorLocation = e.Location;
             Invalidate();
             base.OnMouseUp(e);
+            if (transformHandle is not null && e.Button == MouseButtons.Left)
+            {
+                UpdateTransformBounds(GetTransformHandlePoint(e.Location));
+                transformHandle = null;
+                Capture = false;
+                return;
+            }
+            if (transformMoving && e.Button == MouseButtons.Left)
+            {
+                UpdateTransformPosition(GetTransformHandlePoint(e.Location));
+                transformMoving = false;
+                Capture = false;
+                return;
+            }
+            if (IsTransforming)
+                return;
             if (panning && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Middle))
             {
                 panning = false;
@@ -6523,6 +7032,8 @@ public partial class Form1 : Form
             }
             if ((selectionStart is not null || movingSelection) && !Capture)
                 FinishStroke();
+            if (transformHandle is not null && !Capture)
+                transformHandle = null;
             if (panning && !Capture)
             {
                 panning = false;
@@ -6549,6 +7060,8 @@ public partial class Form1 : Form
                 selectionMask = null;
                 movingPreview?.Dispose();
                 movingPreview = null;
+                ClearTransformState(restoreCursor: false);
+                transformContextMenu.Dispose();
                 ClearMovingLayerPreviews();
             }
             base.Dispose(disposing);

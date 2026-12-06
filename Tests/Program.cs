@@ -354,6 +354,66 @@ using (var mask = new Bitmap(3, 1, System.Drawing.Imaging.PixelFormat.Format32bp
     "Redo did not reapply both sides of a masked move.");
 }
 
+using (var project = new PixelProject("Layer transform", 8, 4))
+using (var transformed = new Bitmap(4, 2, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+{
+    project.Image.SetPixel(1, 1, Color.Red);
+    project.Image.SetPixel(2, 1, Color.Blue);
+    transformed.SetPixel(0, 0, Color.Red);
+    transformed.SetPixel(1, 0, Color.Red);
+    transformed.SetPixel(2, 0, Color.Blue);
+    transformed.SetPixel(3, 0, Color.Blue);
+    transformed.SetPixel(0, 1, Color.Red);
+    transformed.SetPixel(1, 1, Color.Red);
+    transformed.SetPixel(2, 1, Color.Blue);
+    transformed.SetPixel(3, 1, Color.Blue);
+    project.TransformRegion(project.ActiveLayer, new Rectangle(1, 1, 2, 1),
+        new Rectangle(1, 1, 4, 2), transformed, null, null);
+    Check(project.Image.GetPixel(1, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(2, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(3, 1).ToArgb() == Color.Blue.ToArgb() &&
+        project.Image.GetPixel(4, 2).ToArgb() == Color.Blue.ToArgb(),
+        "Scaling a layer region did not place the transformed pixels.");
+    project.Undo();
+    Check(project.Image.GetPixel(1, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(2, 1).ToArgb() == Color.Blue.ToArgb() &&
+        project.Image.GetPixel(3, 1).A == 0,
+        "Undo did not restore the layer before its transform.");
+    project.Redo();
+    Check(project.Image.GetPixel(4, 2).ToArgb() == Color.Blue.ToArgb(),
+        "Redo did not restore the transformed layer pixels.");
+}
+
+using (var project = new PixelProject("Masked transform", 8, 3))
+using (var sourceMask = new Bitmap(3, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+using (var targetMask = new Bitmap(3, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+using (var transformed = new Bitmap(3, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+{
+    project.Image.SetPixel(0, 1, Color.Red);
+    project.Image.SetPixel(1, 1, Color.Yellow);
+    project.Image.SetPixel(2, 1, Color.Blue);
+    project.Image.SetPixel(5, 1, Color.Green);
+    sourceMask.SetPixel(0, 0, Color.White);
+    sourceMask.SetPixel(2, 0, Color.White);
+    targetMask.SetPixel(0, 0, Color.White);
+    targetMask.SetPixel(2, 0, Color.White);
+    transformed.SetPixel(0, 0, Color.Red);
+    transformed.SetPixel(2, 0, Color.Blue);
+    project.TransformRegion(project.ActiveLayer, new Rectangle(0, 1, 3, 1),
+        new Rectangle(4, 1, 3, 1), transformed, sourceMask, targetMask);
+    Check(project.Image.GetPixel(0, 1).A == 0 &&
+        project.Image.GetPixel(1, 1).ToArgb() == Color.Yellow.ToArgb() &&
+        project.Image.GetPixel(4, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(5, 1).ToArgb() == Color.Green.ToArgb() &&
+        project.Image.GetPixel(6, 1).ToArgb() == Color.Blue.ToArgb(),
+        "Transforming a masked selection changed unselected pixels or transparent gaps.");
+    project.Undo();
+    Check(project.Image.GetPixel(0, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(1, 1).ToArgb() == Color.Yellow.ToArgb() &&
+        project.Image.GetPixel(4, 1).A == 0,
+        "Undo did not restore a transformed masked selection.");
+}
+
 using (var project = new PixelProject("Masked selection copy", 9, 3))
 using (var mask = new Bitmap(3, 1, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
 {
@@ -1035,6 +1095,92 @@ try
         CheckToolShortcut(Keys.V, "IsMove");
         CheckToolShortcut(Keys.E, "IsEraser");
         CheckToolShortcut(Keys.B, "IsPencil");
+        for (int y = 0; y < 4; y++)
+            for (int x = 4; x < 8; x++)
+                moveProject.Image.SetPixel(x, y, Color.Transparent);
+        moveProject.Image.SetPixel(4, 0, Color.Red);
+        moveProject.Image.SetPixel(5, 0, Color.Blue);
+        moveProject.Image.SetPixel(4, 1, Color.Green);
+        moveProject.Image.SetPixel(5, 1, Color.Yellow);
+        canvasType.GetMethod("SetZoomAtCenter", flags)!.Invoke(canvas, [16f]);
+        canvas.Focus();
+        var transformShortcut = new KeyEventArgs(Keys.Control | Keys.T);
+        formKeyDown.Invoke(moveForm, [transformShortcut]);
+        Check(transformShortcut.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsTransforming", flags)!.GetValue(canvas)!,
+            "Ctrl+T did not enter Free Transform mode.");
+        RectangleF transformView = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
+        Point ScreenPointForEdge(int x, int y) => new(
+            (int)Math.Floor(transformView.Left + x * transformView.Width / moveProject.Width + 0.5f),
+            (int)Math.Floor(transformView.Top + y * transformView.Height / moveProject.Height + 0.5f));
+        Point topLeftHandle = ScreenPointForEdge(4, 0);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.None, 0,
+            topLeftHandle.X, topLeftHandle.Y, 0)]);
+        Check(canvas.Cursor == Cursors.SizeNWSE,
+            "The top-left transform handle did not show a diagonal resize cursor.");
+        Point rightHandle = ScreenPointForEdge(6, 1);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.None, 0,
+            rightHandle.X, rightHandle.Y, 0)]);
+        Check(canvas.Cursor == Cursors.SizeWE,
+            "The right transform handle did not show a horizontal resize cursor.");
+        Point topHandle = ScreenPointForEdge(5, 0);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.None, 0,
+            topHandle.X, topHandle.Y, 0)]);
+        Check(canvas.Cursor == Cursors.SizeNS,
+            "The top transform handle did not show a vertical resize cursor.");
+        Point resizeStart = ScreenPointForEdge(6, 2);
+        Point resizeEnd = ScreenPointForEdge(8, 4);
+        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, resizeStart.X, resizeStart.Y, 0)]);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, resizeEnd.X, resizeEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, resizeEnd.X, resizeEnd.Y, 0)]);
+        canvasType.GetMethod("FlipTransform", flags)!.Invoke(canvas, [true]);
+        canvasType.GetMethod("FlipTransform", flags)!.Invoke(canvas, [false]);
+        Point transformCenter = ScreenPointForEdge(6, 2);
+        var transformDoubleClick = new MouseEventArgs(
+            MouseButtons.Left, 2, transformCenter.X, transformCenter.Y, 0);
+        canvasType.GetMethod("OnMouseDoubleClick", flags)!.Invoke(canvas, [transformDoubleClick]);
+        mouseUp.Invoke(canvas, [transformDoubleClick]);
+        Check(!(bool)canvasType.GetProperty("IsTransforming", flags)!.GetValue(canvas)! &&
+            moveProject.Image.GetPixel(4, 0).ToArgb() == Color.Yellow.ToArgb() &&
+            moveProject.Image.GetPixel(7, 1).ToArgb() == Color.Green.ToArgb() &&
+            moveProject.Image.GetPixel(4, 2).ToArgb() == Color.Blue.ToArgb() &&
+            moveProject.Image.GetPixel(7, 3).ToArgb() == Color.Red.ToArgb(),
+            "Free Transform did not scale and flip the active layer.");
+        moveProject.Undo();
+        Check(moveProject.Image.GetPixel(4, 0).ToArgb() == Color.Red.ToArgb() &&
+            moveProject.Image.GetPixel(5, 0).ToArgb() == Color.Blue.ToArgb(),
+            "Undo did not reverse the Free Transform.");
+        moveProject.Redo();
+        var moveTransformShortcut = new KeyEventArgs(Keys.Control | Keys.T);
+        formKeyDown.Invoke(moveForm, [moveTransformShortcut]);
+        Point moveTransformStart = ScreenPointForEdge(6, 2);
+        Point moveTransformEnd = ScreenPointForEdge(7, 2);
+        mouseDown.Invoke(canvas, [new MouseEventArgs(
+            MouseButtons.Left, 1, moveTransformStart.X, moveTransformStart.Y, 0)]);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(
+            MouseButtons.Left, 0, moveTransformEnd.X, moveTransformEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(
+            MouseButtons.Left, 1, moveTransformEnd.X, moveTransformEnd.Y, 0)]);
+        var moveTransformCommit = new KeyEventArgs(Keys.Enter);
+        formKeyDown.Invoke(moveForm, [moveTransformCommit]);
+        Check(moveTransformShortcut.SuppressKeyPress && moveTransformCommit.SuppressKeyPress &&
+            moveProject.Image.GetPixel(4, 0).A == 0 &&
+            moveProject.Image.GetPixel(5, 0).ToArgb() == Color.Yellow.ToArgb() &&
+            moveProject.Image.GetPixel(8, 0).ToArgb() == Color.Green.ToArgb(),
+            "Dragging inside the transform rectangle did not move its pixels.");
+        moveProject.Undo();
+        Check(moveProject.Image.GetPixel(4, 0).ToArgb() == Color.Yellow.ToArgb() &&
+            moveProject.Image.GetPixel(5, 0).ToArgb() == Color.Yellow.ToArgb(),
+            "Undo did not reverse moving the transform rectangle.");
+        moveProject.Redo();
+        var cancelTransform = new KeyEventArgs(Keys.Control | Keys.T);
+        formKeyDown.Invoke(moveForm, [cancelTransform]);
+        var cancelKey = new KeyEventArgs(Keys.Escape);
+        formKeyDown.Invoke(moveForm, [cancelKey]);
+        Check(cancelTransform.SuppressKeyPress && cancelKey.SuppressKeyPress &&
+            !(bool)canvasType.GetProperty("IsTransforming", flags)!.GetValue(canvas)! &&
+            moveProject.Image.GetPixel(5, 0).ToArgb() == Color.Yellow.ToArgb(),
+            "Escape did not cancel transform mode without changing the layer.");
         var brushSizeProperty = canvasType.GetProperty("BrushSize", flags)!;
         var increaseBrushSize = new KeyEventArgs(Keys.OemCloseBrackets);
         formKeyDown.Invoke(moveForm, [increaseBrushSize]);

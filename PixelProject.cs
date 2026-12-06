@@ -611,6 +611,58 @@ internal sealed class PixelProject : IDisposable
         ApplyRegionOffset(region, destination, selectionMask, clearSource: false);
     }
 
+    internal void TransformRegion(
+        PixelLayer layer,
+        Rectangle source,
+        Rectangle target,
+        Bitmap transformedPixels,
+        Bitmap? sourceMask,
+        Bitmap? targetMask)
+    {
+        EnsureEditable();
+        EnsureNoStroke();
+        ValidateRegion(source);
+        ValidateRegion(target);
+        if (!ReferenceEquals(layer, activeLayer) || !layers.Contains(layer))
+            throw new ArgumentException("Only the active layer can be transformed.", nameof(layer));
+        if (transformedPixels.Width != target.Width || transformedPixels.Height != target.Height)
+            throw new ArgumentException("The transformed pixels must match the target region.", nameof(transformedPixels));
+
+        int[]? sourceMaskPixels = ReadSelectionMask(source, sourceMask);
+        int[]? targetMaskPixels = ReadSelectionMask(target, targetMask);
+        Rectangle area = Rectangle.Union(source, target);
+        int[] before = ReadCanvasRegion(layer.Image, area);
+        int[] after = (int[])before.Clone();
+        int[] transformed = ReadBitmapPixels(transformedPixels);
+
+        for (int y = 0; y < source.Height; y++)
+        {
+            for (int x = 0; x < source.Width; x++)
+            {
+                int index = y * source.Width + x;
+                if (sourceMaskPixels is null || (sourceMaskPixels[index] >> 24) != 0)
+                    after[(source.Y - area.Y + y) * area.Width + source.X - area.X + x] = 0;
+            }
+        }
+
+        for (int y = 0; y < target.Height; y++)
+        {
+            for (int x = 0; x < target.Width; x++)
+            {
+                int index = y * target.Width + x;
+                if ((transformed[index] >> 24) == 0 ||
+                    (targetMaskPixels is not null && (targetMaskPixels[index] >> 24) == 0))
+                    continue;
+                after[(target.Y - area.Y + y) * area.Width + target.X - area.X + x] = transformed[index];
+            }
+        }
+
+        if (before.AsSpan().SequenceEqual(after))
+            return;
+        Dictionary<Point, int[]> tiles = layer.OffCanvasTiles;
+        RecordLayerRegionEdit(layer, area, before, after, tiles, tiles);
+    }
+
     private void ApplyRegionOffset(Rectangle region, Point destination, Bitmap? selectionMask, bool clearSource)
     {
         EnsureEditable();

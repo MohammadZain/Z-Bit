@@ -209,6 +209,7 @@ internal static class ShortcutCommandRegistry
         new("edit.copy", "Edit", "Copy", ShortcutContext.Global, Binding(Keys.C, Keys.Control)),
         new("edit.paste", "Edit", "Paste", ShortcutContext.Global, Binding(Keys.V, Keys.Control)),
         new("edit.selectAll", "Edit", "Select All", ShortcutContext.Global, Binding(Keys.A, Keys.Control)),
+        new("edit.transform", "Edit", "Free Transform", ShortcutContext.Global, Binding(Keys.T, Keys.Control)),
         new("edit.deselect", "Edit", "Deselect", ShortcutContext.Global, Binding(Keys.D, Keys.Control)),
         new("edit.delete", "Edit", "Delete Selection or Layer", ShortcutContext.Canvas, Binding(Keys.Delete)),
         new("color.swap", "Colors", "Swap Foreground and Background Colors", ShortcutContext.Canvas, Binding(Keys.X)),
