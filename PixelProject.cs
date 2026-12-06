@@ -383,56 +383,339 @@ internal sealed class PixelProject : IDisposable
         return Image.Clone(region, PixelFormat.Format32bppArgb);
     }
 
+    internal Bitmap CopyRegionForMove(Rectangle region)
+    {
+        return CopyRegionForMove(activeLayer, region);
+    }
+
+    internal Bitmap CopyRegionForMove(PixelLayer layer, Rectangle region)
+    {
+        ValidateMovableRegion(region);
+        EnsureNoStroke();
+        if (!layers.Contains(layer))
+            throw new ArgumentException("The layer to copy does not belong to this project.", nameof(layer));
+        int[] pixels = new int[checked(region.Width * region.Height)];
+        Rectangle canvasArea = IntersectCanvas(region);
+        if (!canvasArea.IsEmpty)
+        {
+            BitmapData data = layer.Image.LockBits(canvasArea, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < canvasArea.Height; y++)
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels,
+                        (canvasArea.Top - region.Top + y) * region.Width + canvasArea.Left - region.Left,
+                        canvasArea.Width);
+            }
+            finally { layer.Image.UnlockBits(data); }
+        }
+
+        for (int y = 0; y < region.Height; y++)
+        {
+            long pixelY = (long)region.Y + y;
+            for (int x = 0; x < region.Width; x++)
+            {
+                long pixelX = (long)region.X + x;
+                if (pixelX >= 0 && pixelX < Width && pixelY >= 0 && pixelY < Height)
+                    continue;
+                if (TryGetOffCanvasPixel(layer.OffCanvasTiles, (int)pixelX, (int)pixelY, out int color))
+                    pixels[y * region.Width + x] = color;
+            }
+        }
+
+        var result = new Bitmap(region.Width, region.Height, PixelFormat.Format32bppArgb);
+        try
+        {
+            BitmapData data = result.LockBits(new Rectangle(0, 0, result.Width, result.Height),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < result.Height; y++)
+                    Marshal.Copy(pixels, y * result.Width, IntPtr.Add(data.Scan0, y * data.Stride), result.Width);
+            }
+            finally { result.UnlockBits(data); }
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+    }
+
+    internal Bitmap? CopyOpaqueRegion(Rectangle region, out Rectangle opaqueBounds)
+    {
+        using Bitmap source = CopyRegionForMove(region);
+        int left = source.Width;
+        int top = source.Height;
+        int right = -1;
+        int bottom = -1;
+        BitmapData data = source.LockBits(new Rectangle(0, 0, source.Width, source.Height),
+            ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            int[] row = new int[source.Width];
+            for (int y = 0; y < source.Height; y++)
+            {
+                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                for (int x = 0; x < row.Length; x++)
+                {
+                    if ((row[x] >> 24) == 0) continue;
+                    left = Math.Min(left, x);
+                    top = Math.Min(top, y);
+                    right = Math.Max(right, x);
+                    bottom = Math.Max(bottom, y);
+                }
+            }
+        }
+        finally { source.UnlockBits(data); }
+
+        if (right < left)
+        {
+            opaqueBounds = Rectangle.Empty;
+            return null;
+        }
+
+        opaqueBounds = new Rectangle(checked(region.X + left), checked(region.Y + top),
+            right - left + 1, bottom - top + 1);
+        return source.Clone(new Rectangle(left, top, opaqueBounds.Width, opaqueBounds.Height),
+            PixelFormat.Format32bppArgb);
+    }
+
+    internal Bitmap CopyMaskedRegion(Rectangle region, Bitmap selectionMask)
+    {
+        int[] maskPixels = ReadSelectionMask(region, selectionMask)!;
+        Bitmap result = CopyRegionForMove(region);
+        try
+        {
+            BitmapData data = result.LockBits(new Rectangle(0, 0, result.Width, result.Height),
+                ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int[] row = new int[result.Width];
+                for (int y = 0; y < result.Height; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), row, 0, row.Length);
+                    for (int x = 0; x < row.Length; x++)
+                    {
+                        if ((maskPixels[y * result.Width + x] >> 24) == 0)
+                            row[x] = 0;
+                    }
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
+                }
+            }
+            finally { result.UnlockBits(data); }
+            return result;
+        }
+        catch
+        {
+            result.Dispose();
+            throw;
+        }
+    }
+
     public void MoveRegion(Rectangle region, Point destination)
+    {
+        MoveRegion(region, destination, null);
+    }
+
+    internal void MoveRegion(Rectangle region, Point destination, Bitmap? selectionMask)
+    {
+        ApplyRegionOffset(region, destination, selectionMask, clearSource: true);
+    }
+
+    internal void CopyRegionToSameLayer(Rectangle region, Point destination, Bitmap? selectionMask)
+    {
+        ApplyRegionOffset(region, destination, selectionMask, clearSource: false);
+    }
+
+    private void ApplyRegionOffset(Rectangle region, Point destination, Bitmap? selectionMask, bool clearSource)
     {
         EnsureEditable();
         EnsureNoStroke();
-        ValidateRegion(region);
-        var target = new Rectangle(destination, region.Size);
-        ValidateRegion(target);
+        ValidateMovableRegion(region);
+        Rectangle target = new(destination, region.Size);
+        ValidateMovableRegion(target);
+        int[]? maskPixels = ReadSelectionMask(region, selectionMask);
         if (region.Location == destination) return;
-        using Bitmap source = CopyRegion(region);
-        ApplyRegion(source, target, region);
+        using Bitmap source = CopyRegionForMove(region);
+        int[] sourcePixels = ReadBitmapPixels(source);
+        int[] selectedPixels = maskPixels ?? sourcePixels;
+
+        PixelLayer layer = activeLayer;
+        Dictionary<Point, int[]> previousTiles = layer.OffCanvasTiles;
+        var movedTiles = new Dictionary<Point, int[]>(previousTiles);
+        var mutableTiles = new HashSet<Point>();
+
+        int[] GetMutableTile(Point key)
+        {
+            if (mutableTiles.Add(key))
+            {
+                movedTiles[key] = movedTiles.TryGetValue(key, out int[]? pixels)
+                    ? (int[])pixels.Clone()
+                    : new int[PixelLayer.TileSize * PixelLayer.TileSize];
+            }
+            return movedTiles[key];
+        }
+
+        void SetOffCanvasPixel(int x, int y, int color)
+        {
+            Point key = new(x >> 6, y >> 6);
+            int index = (y & 63) * PixelLayer.TileSize + (x & 63);
+            if (!movedTiles.TryGetValue(key, out int[]? existing))
+            {
+                if (color == 0) return;
+                GetMutableTile(key)[index] = color;
+                return;
+            }
+            if (existing[index] != color)
+                GetMutableTile(key)[index] = color;
+        }
+
+        Rectangle canvasArea = clearSource
+            ? UnionNonEmpty(IntersectCanvas(region), IntersectCanvas(target))
+            : IntersectCanvas(target);
+        int[] before = canvasArea.IsEmpty ? [] : ReadCanvasRegion(layer.Image, canvasArea);
+        int[] after = (int[])before.Clone();
+
+        if (clearSource)
+        {
+            for (int y = 0; y < region.Height; y++)
+            {
+                long sourceY = (long)region.Y + y;
+                for (int x = 0; x < region.Width; x++)
+                {
+                    int index = y * region.Width + x;
+                    if ((selectedPixels[index] >> 24) == 0) continue;
+                    long sourceX = (long)region.X + x;
+                    if (sourceX < 0 || sourceX >= Width || sourceY < 0 || sourceY >= Height)
+                        SetOffCanvasPixel((int)sourceX, (int)sourceY, 0);
+                    else
+                        after[((int)sourceY - canvasArea.Y) * canvasArea.Width + (int)sourceX - canvasArea.X] = 0;
+                }
+            }
+        }
+        for (int y = 0; y < target.Height; y++)
+        {
+            long targetY = (long)target.Y + y;
+            for (int x = 0; x < target.Width; x++)
+            {
+                long targetX = (long)target.X + x;
+                int index = y * target.Width + x;
+                if ((selectedPixels[index] >> 24) == 0 || (sourcePixels[index] >> 24) == 0)
+                    continue;
+                int color = sourcePixels[index];
+                if (targetX < 0 || targetX >= Width || targetY < 0 || targetY >= Height)
+                    SetOffCanvasPixel((int)targetX, (int)targetY, color);
+                else
+                    after[((int)targetY - canvasArea.Y) * canvasArea.Width + (int)targetX - canvasArea.X] = color;
+            }
+        }
+
+        foreach (Point key in mutableTiles)
+        {
+            if (movedTiles[key].All(pixel => pixel == 0))
+                movedTiles.Remove(key);
+        }
+        bool canvasChanged = !before.AsSpan().SequenceEqual(after);
+        bool tilesChanged = mutableTiles.Any(key =>
+        {
+            bool hadTile = previousTiles.TryGetValue(key, out int[]? oldPixels);
+            bool hasTile = movedTiles.TryGetValue(key, out int[]? newPixels);
+            return hadTile != hasTile || (hadTile && !oldPixels!.AsSpan().SequenceEqual(newPixels));
+        });
+        if (!canvasChanged && !tilesChanged) return;
+
+        RecordLayerRegionEdit(layer, canvasChanged ? canvasArea : Rectangle.Empty,
+            canvasChanged ? before : [], canvasChanged ? after : [], previousTiles, movedTiles);
     }
 
     public void DeleteRegion(Rectangle region)
     {
+        DeleteRegion(region, null);
+    }
+
+    internal void DeleteRegion(Rectangle region, Bitmap? selectionMask)
+    {
         EnsureEditable();
         EnsureNoStroke();
-        ValidateRegion(region);
-        int[] before = new int[checked(region.Width * region.Height)];
-        int[] after = new int[before.Length];
-        bool changed;
-
-        BitmapData data = Image.LockBits(region, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
-        try
+        ValidateMovableRegion(region);
+        int[]? maskPixels = ReadSelectionMask(region, selectionMask);
+        Rectangle canvasArea = IntersectCanvas(region);
+        int[] before = canvasArea.IsEmpty ? [] : ReadCanvasRegion(Image, canvasArea);
+        int[] after = (int[])before.Clone();
+        if (maskPixels is null)
+            Array.Clear(after, 0, after.Length);
+        else
         {
-            for (int y = 0; y < region.Height; y++)
-                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), before, y * region.Width, region.Width);
-            changed = before.Any(pixel => pixel != 0);
-            if (changed)
+            for (int y = 0; y < canvasArea.Height; y++)
             {
-                for (int y = 0; y < region.Height; y++)
-                    Marshal.Copy(after, y * region.Width, IntPtr.Add(data.Scan0, y * data.Stride), region.Width);
+                for (int x = 0; x < canvasArea.Width; x++)
+                {
+                    int selectionIndex = (canvasArea.Top + y - region.Top) * region.Width +
+                        canvasArea.Left + x - region.Left;
+                    if ((maskPixels[selectionIndex] >> 24) != 0)
+                        after[y * canvasArea.Width + x] = 0;
+                }
             }
         }
-        finally { Image.UnlockBits(data); }
+        Dictionary<Point, int[]> previousTiles = activeLayer.OffCanvasTiles;
+        Dictionary<Point, int[]> clearedTiles = ClearOffCanvasRegion(activeLayer, region, maskPixels,
+            out bool tilesChanged);
+        bool canvasChanged = !before.AsSpan().SequenceEqual(after);
+        if (!canvasChanged && !tilesChanged) return;
 
-        if (!changed) return;
-        long newRevision = ++nextRevision;
-        undo.Push(new RegionEdit(Image, region, before, after, revision, newRevision));
-        revision = newRevision;
-        DiscardRedo();
-        MarkEdited();
+        RecordLayerRegionEdit(activeLayer, canvasChanged ? canvasArea : Rectangle.Empty,
+            canvasChanged ? before : [], canvasChanged ? after : [], previousTiles, clearedTiles);
     }
 
     public void MoveLayerContents(Point offset)
     {
-        EnsureEditable();
-        EnsureNoStroke();
-        if (offset == Point.Empty) return;
+        MoveLayersContents([activeLayer], offset);
+    }
 
-        PixelLayer layer = activeLayer;
+    internal void MoveLayersContents(IEnumerable<PixelLayer> targetLayers, Point offset)
+    {
+        EnsureNoStroke();
+        ArgumentNullException.ThrowIfNull(targetLayers);
+        PixelLayer[] uniqueLayers = targetLayers.Distinct().ToArray();
+        foreach (PixelLayer layer in uniqueLayers)
+        {
+            if (!layers.Contains(layer))
+                throw new ArgumentException("A layer to move does not belong to this project.", nameof(targetLayers));
+            if (layer.Locked)
+                throw new InvalidOperationException("Unlock selected layers before moving them.");
+            if (!layer.Visible)
+                throw new InvalidOperationException("Show selected layers before moving them.");
+        }
+        if (offset == Point.Empty || uniqueLayers.Length == 0) return;
+
+        var edits = new List<LayerMoveEdit>();
+        long beforeRevision = revision;
+        long afterRevision = nextRevision;
+        foreach (PixelLayer layer in uniqueLayers)
+        {
+            LayerMoveEdit? edit = CreateLayerMoveEdit(layer, offset, beforeRevision, afterRevision + 1);
+            if (edit is null) continue;
+            edits.Add(edit);
+            beforeRevision = afterRevision = edit.AfterRevision;
+        }
+        if (edits.Count == 0) return;
+
+        foreach (LayerMoveEdit edit in edits)
+            edit.Apply(true);
+        IEdit operation = edits.Count == 1
+            ? edits[0]
+            : new CompositeEdit(edits.ToArray(), edits[0].BeforeRevision, edits[^1].AfterRevision);
+        undo.Push(operation);
+        revision = operation.AfterRevision;
+        nextRevision = afterRevision;
+        DiscardRedo();
+        MarkEdited();
+    }
+
+    private LayerMoveEdit? CreateLayerMoveEdit(
+        PixelLayer layer, Point offset, long beforeRevision, long afterRevision)
+    {
         int width = Width;
         int height = Height;
         int[] before = new int[checked(width * height)];
@@ -482,7 +765,7 @@ internal sealed class PixelProject : IDisposable
                 for (int x = 0; x < PixelLayer.TileSize; x++)
                     MovePixel((tile.X << 6) + x, (tile.Y << 6) + y, pixels[y * PixelLayer.TileSize + x]);
         }
-        if (!hasPixels) return;
+        if (!hasPixels) return null;
 
         int left = width, top = height, right = -1, bottom = -1;
         for (int y = 0; y < height; y++)
@@ -504,13 +787,8 @@ internal sealed class PixelProject : IDisposable
             Array.Copy(before, (area.Top + y) * width + area.Left, beforeRegion, y * area.Width, area.Width);
             Array.Copy(after, (area.Top + y) * width + area.Left, afterRegion, y * area.Width, area.Width);
         }
-        long newRevision = ++nextRevision;
-        var edit = new LayerMoveEdit(layer, area, beforeRegion, afterRegion, previousTiles, movedTiles, revision, newRevision);
-        edit.Apply(true);
-        undo.Push(edit);
-        revision = newRevision;
-        DiscardRedo();
-        MarkEdited();
+        return new LayerMoveEdit(layer, area, beforeRegion, afterRegion,
+            previousTiles, movedTiles, beforeRevision, afterRevision);
     }
 
     public Rectangle PasteRegion(Bitmap source, Point destination)
@@ -530,6 +808,133 @@ internal sealed class PixelProject : IDisposable
         if (region.Width <= 0 || region.Height <= 0 || region.X < 0 || region.Y < 0 ||
             (long)region.X + region.Width > Width || (long)region.Y + region.Height > Height)
             throw new ArgumentOutOfRangeException(nameof(region), "The selection must be inside the canvas.");
+    }
+
+    private void ValidateMovableRegion(Rectangle region)
+    {
+        if (region.Width <= 0 || region.Height <= 0 ||
+            (long)region.X + region.Width - 1 > int.MaxValue ||
+            (long)region.Y + region.Height - 1 > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(region), "The selection is outside the supported coordinate range.");
+    }
+
+    private Rectangle IntersectCanvas(Rectangle region)
+    {
+        int left = (int)Math.Max(0L, region.X);
+        int top = (int)Math.Max(0L, region.Y);
+        int right = (int)Math.Min(Width, (long)region.X + region.Width);
+        int bottom = (int)Math.Min(Height, (long)region.Y + region.Height);
+        return right <= left || bottom <= top ? Rectangle.Empty : Rectangle.FromLTRB(left, top, right, bottom);
+    }
+
+    private static Rectangle UnionNonEmpty(Rectangle first, Rectangle second)
+    {
+        if (first.IsEmpty) return second;
+        if (second.IsEmpty) return first;
+        return Rectangle.Union(first, second);
+    }
+
+    private static bool TryGetOffCanvasPixel(Dictionary<Point, int[]> tiles, int x, int y, out int color)
+    {
+        if (tiles.TryGetValue(new Point(x >> 6, y >> 6), out int[]? pixels))
+        {
+            color = pixels[(y & 63) * PixelLayer.TileSize + (x & 63)];
+            return color != 0;
+        }
+        color = 0;
+        return false;
+    }
+
+    private static int[] ReadCanvasRegion(Bitmap image, Rectangle region)
+    {
+        int[] pixels = new int[checked(region.Width * region.Height)];
+        BitmapData data = image.LockBits(region, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < region.Height; y++)
+                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels, y * region.Width, region.Width);
+        }
+        finally { image.UnlockBits(data); }
+        return pixels;
+    }
+
+    private static int[] ReadBitmapPixels(Bitmap image)
+    {
+        int[] pixels = new int[checked(image.Width * image.Height)];
+        BitmapData data = image.LockBits(new Rectangle(0, 0, image.Width, image.Height),
+            ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            for (int y = 0; y < image.Height; y++)
+                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels, y * image.Width, image.Width);
+        }
+        finally { image.UnlockBits(data); }
+        return pixels;
+    }
+
+    private static int[]? ReadSelectionMask(Rectangle region, Bitmap? mask)
+    {
+        if (mask is null) return null;
+        if (mask.Width != region.Width || mask.Height != region.Height)
+            throw new ArgumentException("The selection mask must match the selected region.", nameof(mask));
+        return ReadBitmapPixels(mask);
+    }
+
+    private static Dictionary<Point, int[]> ClearOffCanvasRegion(
+        PixelLayer layer, Rectangle region, int[]? maskPixels, out bool changed)
+    {
+        Dictionary<Point, int[]> previousTiles = layer.OffCanvasTiles;
+        var clearedTiles = new Dictionary<Point, int[]>(previousTiles);
+        long right = (long)region.X + region.Width;
+        long bottom = (long)region.Y + region.Height;
+        changed = false;
+        foreach (var (key, pixels) in previousTiles)
+        {
+            int[]? cleared = null;
+            long tileLeft = (long)key.X * PixelLayer.TileSize;
+            long tileTop = (long)key.Y * PixelLayer.TileSize;
+            for (int y = 0; y < PixelLayer.TileSize; y++)
+            {
+                long pixelY = tileTop + y;
+                if (pixelY < region.Y || pixelY >= bottom)
+                    continue;
+                for (int x = 0; x < PixelLayer.TileSize; x++)
+                {
+                    long pixelX = tileLeft + x;
+                    int index = y * PixelLayer.TileSize + x;
+                    if (pixelX < region.X || pixelX >= right ||
+                        (pixelX >= 0 && pixelX < layer.Image.Width && pixelY >= 0 && pixelY < layer.Image.Height) ||
+                        pixels[index] == 0)
+                        continue;
+                    if (maskPixels is not null &&
+                        (maskPixels[(int)(pixelY - region.Y) * region.Width + (int)(pixelX - region.X)] >> 24) == 0)
+                        continue;
+                    cleared ??= (int[])pixels.Clone();
+                    cleared[index] = 0;
+                    changed = true;
+                }
+            }
+            if (cleared is not null)
+            {
+                if (cleared.All(pixel => pixel == 0))
+                    clearedTiles.Remove(key);
+                else
+                    clearedTiles[key] = cleared;
+            }
+        }
+        return clearedTiles;
+    }
+
+    private void RecordLayerRegionEdit(PixelLayer layer, Rectangle area, int[] before, int[] after,
+        Dictionary<Point, int[]> previousTiles, Dictionary<Point, int[]> movedTiles)
+    {
+        long newRevision = ++nextRevision;
+        var edit = new LayerMoveEdit(layer, area, before, after, previousTiles, movedTiles, revision, newRevision);
+        edit.Apply(true);
+        undo.Push(edit);
+        revision = newRevision;
+        DiscardRedo();
+        MarkEdited();
     }
 
     private void ApplyRegion(Bitmap source, Rectangle target, Rectangle? clear)
@@ -958,9 +1363,19 @@ internal sealed class PixelProject : IDisposable
     public void DeleteLayer()
     {
         EnsureNoStroke();
-        if (layers.Count == 1) throw new InvalidOperationException("The last layer cannot be deleted.");
         PixelLayer layer = activeLayer;
         if (layer.Locked) throw new InvalidOperationException("Unlock the selected layer before deleting it.");
+        if (layers.Count == 1)
+        {
+            var replacement = new PixelLayer("Layer 1", new Bitmap(Width, Height, PixelFormat.Format32bppArgb));
+            ownedLayers.Add(replacement);
+            ChangeLayer(forward =>
+            {
+                layers[0] = forward ? replacement : layer;
+                activeLayer = forward ? replacement : layer;
+            }, layer, replacement);
+            return;
+        }
         int index = layers.IndexOf(layer);
         PixelLayer next = layers[index == 0 ? 1 : index - 1];
         ChangeLayer(forward =>
@@ -974,15 +1389,23 @@ internal sealed class PixelProject : IDisposable
     {
         EnsureNoStroke();
         if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
-        PixelLayer layer = activeLayer;
-        int oldIndex = layers.IndexOf(layer);
-        int newIndex = oldIndex + direction;
+        int newIndex = layers.IndexOf(activeLayer) + direction;
         if (newIndex < 0 || newIndex >= layers.Count) return;
+        MoveLayer(activeLayer, newIndex);
+    }
+
+    public void MoveLayer(PixelLayer layer, int newIndex)
+    {
+        EnsureNoStroke();
+        int oldIndex = layers.IndexOf(layer);
+        if (oldIndex < 0) throw new ArgumentException("Layer is not in this project.", nameof(layer));
+        if (newIndex < 0 || newIndex >= layers.Count)
+            throw new ArgumentOutOfRangeException(nameof(newIndex));
+        if (oldIndex == newIndex) return;
         ChangeLayer(forward =>
         {
             layers.Remove(layer);
             layers.Insert(forward ? newIndex : oldIndex, layer);
-            activeLayer = layer;
         }, layer);
     }
 
@@ -999,18 +1422,33 @@ internal sealed class PixelProject : IDisposable
 
     public void SetLayerVisible(bool value)
     {
-        EnsureNoStroke();
-        PixelLayer layer = activeLayer;
+        SetLayerVisible(activeLayer, value);
+    }
+
+    public void SetLayerVisible(PixelLayer layer, bool value)
+    {
+        EnsureEditableLayerSettingTarget(layer);
         bool previous = layer.Visible;
         if (previous != value) ChangeLayer(forward => layer.Visible = forward ? value : previous, layer);
     }
 
     public void SetLayerLocked(bool value)
     {
-        EnsureNoStroke();
-        PixelLayer layer = activeLayer;
+        SetLayerLocked(activeLayer, value);
+    }
+
+    public void SetLayerLocked(PixelLayer layer, bool value)
+    {
+        EnsureEditableLayerSettingTarget(layer);
         bool previous = layer.Locked;
         if (previous != value) ChangeLayer(forward => layer.Locked = forward ? value : previous, layer);
+    }
+
+    private void EnsureEditableLayerSettingTarget(PixelLayer layer)
+    {
+        EnsureNoStroke();
+        if (!layers.Contains(layer))
+            throw new ArgumentException("Layer is not in this project.", nameof(layer));
     }
 
     public void SetLayerOpacity(byte value)
@@ -1231,6 +1669,22 @@ internal sealed class PixelProject : IDisposable
                 finally { image.UnlockBits(data); }
             }
             Layer.OffCanvasTiles = forward ? MovedTiles : PreviousTiles;
+        }
+    }
+
+    private sealed record CompositeEdit(IEdit[] Edits, long BeforeRevision, long AfterRevision) : IEdit
+    {
+        public IEnumerable<Bitmap> Images => Edits.SelectMany(edit => edit.Images).Distinct();
+        public void Apply(bool forward)
+        {
+            if (forward)
+            {
+                foreach (IEdit edit in Edits)
+                    edit.Apply(true);
+                return;
+            }
+            for (int index = Edits.Length - 1; index >= 0; index--)
+                Edits[index].Apply(false);
         }
     }
 

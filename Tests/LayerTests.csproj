@@ -22,5 +22,24 @@
     <Compile Include="..\RecentProjectStore.cs" Link="RecentProjectStore.cs" />
     <EmbeddedResource Include="..\Assets\Zbit.ico" LogicalName="Z_Bit.Assets.Zbit.ico" />
     <EmbeddedResource Include="..\Assets\ZbitLogo.png" LogicalName="Z_Bit.Assets.ZbitLogo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\move.png" LogicalName="Z_Bit.Assets.Toolbar.move.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\select.png" LogicalName="Z_Bit.Assets.Toolbar.select.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\hand.png" LogicalName="Z_Bit.Assets.Toolbar.hand.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\fill.png" LogicalName="Z_Bit.Assets.Toolbar.fill.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eraser.png" LogicalName="Z_Bit.Assets.Toolbar.eraser.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\pencil.png" LogicalName="Z_Bit.Assets.Toolbar.pencil.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eyedropper.png" LogicalName="Z_Bit.Assets.Toolbar.eyedropper.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\zoom-in.png" LogicalName="Z_Bit.Assets.Toolbar.zoom-in.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\zoom-out.png" LogicalName="Z_Bit.Assets.Toolbar.zoom-out.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\rectangle.png" LogicalName="Z_Bit.Assets.Toolbar.rectangle.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\ellipse.png" LogicalName="Z_Bit.Assets.Toolbar.ellipse.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\line.png" LogicalName="Z_Bit.Assets.Toolbar.line.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\open.png" LogicalName="Z_Bit.Assets.Toolbar.open.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\save.png" LogicalName="Z_Bit.Assets.Toolbar.save.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\undo.png" LogicalName="Z_Bit.Assets.Toolbar.undo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\redo.png" LogicalName="Z_Bit.Assets.Toolbar.redo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\new.png" LogicalName="Z_Bit.Assets.Toolbar.new.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\hidden.png" LogicalName="Z_Bit.Assets.Toolbar.hidden.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eye.png" LogicalName="Z_Bit.Assets.Toolbar.eye.png" />
   </ItemGroup>
 </Project>

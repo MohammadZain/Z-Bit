@@ -15,6 +15,7 @@
     <Compile Remove="Tests\**\*.cs" />
     <EmbeddedResource Include="Assets\Zbit.ico" />
     <EmbeddedResource Include="Assets\ZbitLogo.png" />
+    <EmbeddedResource Include="Assets\Toolbar\*.png" />
   </ItemGroup>
 
 </Project>

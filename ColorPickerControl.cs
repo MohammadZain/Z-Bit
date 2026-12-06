@@ -32,6 +32,8 @@ internal sealed class ColorPickerControl : Control
                 return;
             UpdateHsv(value);
             selectedColor = value;
+            colorField?.Dispose();
+            colorField = null;
             Invalidate();
             SelectedColorChanged?.Invoke(this, EventArgs.Empty);
         }
