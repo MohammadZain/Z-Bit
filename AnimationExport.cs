@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal static partial class PixelProjectFile
 {

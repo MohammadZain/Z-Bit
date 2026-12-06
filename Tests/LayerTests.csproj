@@ -22,26 +22,30 @@
     <Compile Include="..\Form1.cs" Link="Form1.cs" />
     <Compile Include="..\Form1.Designer.cs" Link="Form1.Designer.cs" />
     <Compile Include="..\RecentProjectStore.cs" Link="RecentProjectStore.cs" />
-    <EmbeddedResource Include="..\Assets\Zbit.ico" LogicalName="Z_Bit.Assets.Zbit.ico" />
-    <EmbeddedResource Include="..\Assets\ZbitLogo.png" LogicalName="Z_Bit.Assets.ZbitLogo.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\move.png" LogicalName="Z_Bit.Assets.Toolbar.move.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\select.png" LogicalName="Z_Bit.Assets.Toolbar.select.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\hand.png" LogicalName="Z_Bit.Assets.Toolbar.hand.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\fill.png" LogicalName="Z_Bit.Assets.Toolbar.fill.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\eraser.png" LogicalName="Z_Bit.Assets.Toolbar.eraser.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\pencil.png" LogicalName="Z_Bit.Assets.Toolbar.pencil.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\eyedropper.png" LogicalName="Z_Bit.Assets.Toolbar.eyedropper.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\zoom-in.png" LogicalName="Z_Bit.Assets.Toolbar.zoom-in.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\zoom-out.png" LogicalName="Z_Bit.Assets.Toolbar.zoom-out.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\rectangle.png" LogicalName="Z_Bit.Assets.Toolbar.rectangle.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\ellipse.png" LogicalName="Z_Bit.Assets.Toolbar.ellipse.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\line.png" LogicalName="Z_Bit.Assets.Toolbar.line.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\open.png" LogicalName="Z_Bit.Assets.Toolbar.open.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\save.png" LogicalName="Z_Bit.Assets.Toolbar.save.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\undo.png" LogicalName="Z_Bit.Assets.Toolbar.undo.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\redo.png" LogicalName="Z_Bit.Assets.Toolbar.redo.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\new.png" LogicalName="Z_Bit.Assets.Toolbar.new.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\hidden.png" LogicalName="Z_Bit.Assets.Toolbar.hidden.png" />
-    <EmbeddedResource Include="..\Assets\Toolbar\eye.png" LogicalName="Z_Bit.Assets.Toolbar.eye.png" />
+    <EmbeddedResource Include="..\Assets\Zbit.ico" LogicalName="Zainypix.Assets.Zbit.ico" />
+    <EmbeddedResource Include="..\Assets\ZbitLogo.png" LogicalName="Zainypix.Assets.ZbitLogo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\move.png" LogicalName="Zainypix.Assets.Toolbar.move.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\select.png" LogicalName="Zainypix.Assets.Toolbar.select.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\hand.png" LogicalName="Zainypix.Assets.Toolbar.hand.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\fill.png" LogicalName="Zainypix.Assets.Toolbar.fill.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eraser.png" LogicalName="Zainypix.Assets.Toolbar.eraser.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\pencil.png" LogicalName="Zainypix.Assets.Toolbar.pencil.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eyedropper.png" LogicalName="Zainypix.Assets.Toolbar.eyedropper.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\zoom-in.png" LogicalName="Zainypix.Assets.Toolbar.zoom-in.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\zoom-out.png" LogicalName="Zainypix.Assets.Toolbar.zoom-out.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\rectangle.png" LogicalName="Zainypix.Assets.Toolbar.rectangle.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\ellipse.png" LogicalName="Zainypix.Assets.Toolbar.ellipse.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\line.png" LogicalName="Zainypix.Assets.Toolbar.line.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\open.png" LogicalName="Zainypix.Assets.Toolbar.open.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\save.png" LogicalName="Zainypix.Assets.Toolbar.save.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\undo.png" LogicalName="Zainypix.Assets.Toolbar.undo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\redo.png" LogicalName="Zainypix.Assets.Toolbar.redo.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\new.png" LogicalName="Zainypix.Assets.Toolbar.new.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\hidden.png" LogicalName="Zainypix.Assets.Toolbar.hidden.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\eye.png" LogicalName="Zainypix.Assets.Toolbar.eye.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\plus.png" LogicalName="Zainypix.Assets.Toolbar.plus.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\swap-colors.png" LogicalName="Zainypix.Assets.Toolbar.swap-colors.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\play.png" LogicalName="Zainypix.Assets.Toolbar.play.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\pause.png" LogicalName="Zainypix.Assets.Toolbar.pause.png" />
   </ItemGroup>
 </Project>

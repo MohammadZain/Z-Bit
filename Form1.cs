@@ -5,7 +5,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 public partial class Form1 : Form
 {
@@ -79,7 +79,7 @@ public partial class Form1 : Form
         InitializeComponent();
         BackColor = Color.FromArgb(32, 32, 46);
         ForeColor = Color.FromArgb(230, 230, 240);
-        using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Z_Bit.Assets.Zbit.ico")
+        using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zbit.ico")
             ?? throw new InvalidOperationException("The Zbit application icon resource could not be loaded.");
         using var sourceIcon = new System.Drawing.Icon(iconStream);
         var appIcon = (Icon)sourceIcon.Clone();
@@ -225,105 +225,259 @@ public partial class Form1 : Form
     {
         ClearScreen();
 
+        var sidebarPadding = new Padding(16, 20, 16, 16);
+        var mainContentPadding = new Padding(28, 22, 20, 18);
+        var recentGridPadding = new Padding(0, 10, 0, 0);
+        const int SidebarActionWidth = 170;
+        const int SidebarLogoHeight = 72;
+        const int SidebarVersionHeight = 17;
+        const int SidebarHeaderHeight = 94;
+        const int RecentHeaderHeight = 40;
+        const int RecentToolbarHeight = 42;
+        int navigationTopPadding = mainContentPadding.Top + RecentHeaderHeight +
+            RecentToolbarHeight + recentGridPadding.Top - sidebarPadding.Top - SidebarHeaderHeight;
+
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 290));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        var sidebar = new Panel { Dock = DockStyle.Fill, BackColor = PanelColor, Padding = new Padding(16) };
-        var sidebarLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        sidebarLayout.Controls.Add(new Label
-        {
-            Text = "RECENT PROJECTS",
-            AutoSize = true,
-            Margin = new Padding(0, 0, 0, 16)
-        }, 0, 0);
-
-        var list = new FlowLayoutPanel
+        var sidebar = new Panel
         {
             Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.TopDown,
-            WrapContents = false,
-            AutoScroll = true
+            BackColor = PanelColor,
+            Padding = sidebarPadding,
+            AccessibleName = "Main menu sidebar"
         };
-        var cards = new List<(DateTime LastEdited, Func<Control> Create)>();
-        foreach (RecentProjectEntry entry in savedRecentProjects)
+        var sidebarLayout = new TableLayoutPanel
         {
-            cards.Add((entry.LastEdited, () => CreateSavedProjectCard(entry)));
-        }
-        if (cards.Count == 0)
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3
+        };
+        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, SidebarHeaderHeight));
+        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        sidebarLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var sidebarHeader = new TableLayoutPanel
         {
-            list.Controls.Add(new Label { Text = "No recent projects yet.", AutoSize = true });
-        }
-        else
-        {
-            foreach (var card in cards.OrderByDescending(card => card.LastEdited))
-            {
-                list.Controls.Add(card.Create());
-            }
-        }
-
-        sidebarLayout.Controls.Add(list, 0, 1);
-        sidebar.Controls.Add(sidebarLayout);
-        layout.Controls.Add(sidebar, 0, 0);
-
-        var center = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        center.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        center.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var welcome = new TableLayoutPanel { AutoSize = true, Anchor = AnchorStyles.None, ColumnCount = 1, RowCount = 4 };
-        using var logoStream = typeof(Form1).Assembly.GetManifestResourceStream("Z_Bit.Assets.ZbitLogo.png")
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(0, 4, 0, 0),
+            Margin = Padding.Empty,
+            AccessibleName = "Sidebar branding"
+        };
+        sidebarHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, SidebarLogoHeight));
+        sidebarHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, SidebarVersionHeight));
+        using var logoStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.ZbitLogo.png")
             ?? throw new InvalidOperationException("The Zbit logo resource could not be loaded.");
         using var sourceLogo = Image.FromStream(logoStream);
         var logoImage = new Bitmap(sourceLogo);
         var logo = new PictureBox
         {
             Image = logoImage,
-            Size = new Size(200, 160),
+            Size = new Size(SidebarActionWidth, SidebarLogoHeight),
             SizeMode = PictureBoxSizeMode.Zoom,
-            Anchor = AnchorStyles.None,
+            Anchor = AnchorStyles.Left,
+            Margin = Padding.Empty,
             AccessibleName = "Zbit logo"
         };
         logo.Disposed += (_, _) => logoImage.Dispose();
-        welcome.Controls.Add(logo, 0, 0);
+        sidebarHeader.Controls.Add(logo, 0, 0);
+        Version appVersion = typeof(Form1).Assembly.GetName().Version
+            ?? throw new InvalidOperationException("The application version could not be determined.");
+        sidebarHeader.Controls.Add(new Label
+        {
+            Text = $"Version {appVersion.ToString(3)}",
+            Size = new Size(SidebarActionWidth, SidebarVersionHeight),
+            Anchor = AnchorStyles.Left,
+            TextAlign = ContentAlignment.MiddleCenter,
+            ForeColor = Color.FromArgb(170, 170, 185),
+            Margin = Padding.Empty,
+            AccessibleName = "Application version"
+        }, 0, 1);
+        sidebarLayout.Controls.Add(sidebarHeader, 0, 0);
+        var navigation = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = false,
+            Padding = new Padding(0, navigationTopPadding, 0, 0)
+        };
 
-        var createButton = CreateButton("Create New Project");
-        createButton.AutoSize = true;
-        createButton.Padding = new Padding(16, 10, 16, 10);
-        createButton.Anchor = AnchorStyles.None;
-        createButton.Click += (_, _) => CreateProject();
-        welcome.Controls.Add(createButton, 0, 1);
-        var openButton = CreateButton("Open Project...");
-        openButton.AutoSize = true;
-        openButton.Padding = new Padding(12, 6, 12, 6);
-        openButton.Anchor = AnchorStyles.None;
-        openButton.Click += (_, _) => OpenProject();
-        welcome.Controls.Add(openButton, 0, 2);
-        var recoveryButton = CreateButton("Recover Autosaves...");
-        recoveryButton.AutoSize = true;
-        recoveryButton.Padding = new Padding(8, 4, 8, 4);
-        recoveryButton.Anchor = AnchorStyles.None;
-        recoveryButton.Click += (_, _) => OfferRecovery(crashedOnly: false);
-        welcome.Controls.Add(recoveryButton, 0, 3);
-        center.Controls.Add(welcome, 0, 0);
+        Button SidebarButton(string text, Action action, bool outlined = false)
+        {
+            var button = CreateButton(text);
+            button.Size = new Size(SidebarActionWidth, 36);
+            button.Margin = new Padding(0, 0, 0, 12);
+            button.Padding = new Padding(12, 0, 6, 0);
+            button.TextAlign = ContentAlignment.MiddleLeft;
+            button.AccessibleName = text;
+            button.FlatAppearance.BorderColor = Color.FromArgb(90, 90, 110);
+            button.FlatAppearance.BorderSize = outlined ? 1 : 0;
+            button.Click += (_, _) => action();
+            return button;
+        }
 
-        var updateButton = CreateButton("Check for Updates");
-        updateButton.AutoSize = true;
-        updateButton.Padding = new Padding(8, 4, 8, 4);
-        updateButton.Margin = new Padding(0, 0, 16, 16);
-        updateButton.Anchor = AnchorStyles.Right;
-        updateButton.Click += (_, _) => MessageBox.Show(this,
-            "Update checking is not connected yet.", "Check for Updates",
-            MessageBoxButtons.OK, MessageBoxIcon.Information);
-        center.Controls.Add(updateButton, 0, 1);
-        layout.Controls.Add(center, 1, 0);
+        var homeButton = SidebarButton("Home", ShowMainMenu);
+        homeButton.BackColor = Color.FromArgb(61, 61, 82);
+        navigation.Controls.Add(homeButton);
+        navigation.Controls.Add(SidebarButton("Create New", CreateProject, outlined: true));
+        navigation.Controls.Add(SidebarButton("Open", OpenProject, outlined: true));
+        navigation.Controls.Add(SidebarButton("Recover Autosaves...", () => OfferRecovery(crashedOnly: false)));
+        sidebarLayout.Controls.Add(navigation, 0, 1);
+        var updateButton = SidebarButton("Check for Updates", () =>
+            MessageBox.Show(this, "Update checking is not connected yet.", "Check for Updates",
+                MessageBoxButtons.OK, MessageBoxIcon.Information));
+        updateButton.Margin = Padding.Empty;
+        sidebarLayout.Controls.Add(updateButton, 0, 2);
+        sidebar.Controls.Add(sidebarLayout);
+        layout.Controls.Add(sidebar, 0, 0);
+
+        var mainContent = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = this.BackColor,
+            Padding = mainContentPadding,
+            ColumnCount = 1,
+            RowCount = 3,
+            AccessibleName = "Main menu content"
+        };
+        mainContent.RowStyles.Add(new RowStyle(SizeType.Absolute, RecentHeaderHeight));
+        mainContent.RowStyles.Add(new RowStyle(SizeType.Absolute, RecentToolbarHeight));
+        mainContent.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        mainContent.Controls.Add(new Label
+        {
+            Text = "Recent",
+            AutoSize = true,
+            Font = new Font(Font, FontStyle.Bold),
+            ForeColor = ForeColor,
+            Anchor = AnchorStyles.Left,
+            Margin = Padding.Empty
+        }, 0, 0);
+
+        var toolbar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = Padding.Empty
+        };
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        var sortControls = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        sortControls.Controls.Add(new Label
+        {
+            Text = "Sort",
+            AutoSize = true,
+            ForeColor = Color.FromArgb(170, 170, 185),
+            Margin = new Padding(0, 8, 8, 0)
+        });
+        var sortBy = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 120,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            AccessibleName = "Sort recent projects",
+            Margin = Padding.Empty
+        };
+        sortBy.Items.AddRange(["Recent", "Name"]);
+        sortBy.SelectedIndex = 0;
+        sortControls.Controls.Add(sortBy);
+        toolbar.Controls.Add(sortControls, 0, 0);
+
+        var filterControls = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        var filterText = new TextBox
+        {
+            Width = 150,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            BorderStyle = BorderStyle.FixedSingle,
+            AccessibleName = "Filter recent projects",
+            Margin = Padding.Empty
+        };
+        filterControls.Controls.Add(filterText);
+        filterControls.Controls.Add(new Label
+        {
+            Text = "Filter",
+            AutoSize = true,
+            ForeColor = Color.FromArgb(170, 170, 185),
+            Margin = new Padding(0, 5, 8, 0)
+        });
+        toolbar.Controls.Add(filterControls, 1, 0);
+        mainContent.Controls.Add(toolbar, 0, 1);
+
+        var recentGrid = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoScroll = true,
+            Padding = recentGridPadding,
+            AccessibleName = "Recent projects"
+        };
+
+        void RefreshRecentGrid()
+        {
+            recentGrid.SuspendLayout();
+            foreach (Control oldCard in recentGrid.Controls.Cast<Control>().ToArray())
+            {
+                recentGrid.Controls.Remove(oldCard);
+                oldCard.Dispose();
+            }
+
+            string query = filterText.Text.Trim();
+            IEnumerable<RecentProjectEntry> entries = savedRecentProjects;
+            entries = sortBy.SelectedIndex == 1
+                ? entries.OrderBy(entry => entry.Name, StringComparer.CurrentCultureIgnoreCase)
+                : entries.OrderByDescending(entry => entry.LastEdited);
+            RecentProjectEntry[] matches = entries
+                .Where(entry => entry.Name.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                .ToArray();
+            if (matches.Length == 0)
+            {
+                recentGrid.Controls.Add(new Label
+                {
+                    Text = query.Length == 0
+                        ? "No recent projects yet. Create a new project or open one to get started."
+                        : "No recent projects match your filter.",
+                    AutoSize = true,
+                    ForeColor = Color.FromArgb(170, 170, 185),
+                    Margin = new Padding(0, 8, 0, 0)
+                });
+            }
+            else
+            {
+                foreach (RecentProjectEntry entry in matches)
+                    recentGrid.Controls.Add(CreateSavedProjectCard(entry));
+            }
+            recentGrid.ResumeLayout();
+        }
+
+        filterText.TextChanged += (_, _) => RefreshRecentGrid();
+        sortBy.SelectedIndexChanged += (_, _) => RefreshRecentGrid();
+        RefreshRecentGrid();
+        mainContent.Controls.Add(recentGrid, 0, 2);
+        layout.Controls.Add(mainContent, 1, 0);
         Controls.Add(layout);
     }
 
@@ -336,8 +490,7 @@ public partial class Form1 : Form
         var previewProject = new PixelProject(entry.Name, previewImage);
         var thumbnail = new CanvasPreview(previewProject);
         thumbnail.Disposed += (_, _) => previewProject.Dispose();
-        return CreateRecentCard(entry.Name,
-            $"{entry.Width} x {entry.Height} pixels\nEdited: {entry.LastEdited:g}\nSaved: {entry.LastSaved:g}",
+        return CreateRecentCard(entry.Name, FormatRelativeEditedTime(entry.LastEdited),
             thumbnail,
             () => OpenProjectPath(entry.Path),
             () =>
@@ -358,56 +511,78 @@ public partial class Form1 : Form
     {
         var card = new TableLayoutPanel
         {
-            Width = 235,
-            AutoSize = true,
-            ColumnCount = 2,
-            RowCount = 4,
-            Padding = new Padding(8),
-            Margin = new Padding(0, 0, 0, 16)
+            Width = 176,
+            Height = 210,
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(0),
+            Margin = new Padding(6, 0, 10, 18),
+            BackColor = ButtonColor,
+            AccessibleName = $"Recent project {name}",
+            AccessibleDescription = "Right-click for recent-project actions."
         };
-        card.Paint += (_, e) =>
-        {
-            using var pen = new Pen(Color.FromArgb(70, 70, 70));
-            e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
-        };
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 144));
+        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+        card.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
 
-        thumbnail.Size = new Size(96, 72);
-        thumbnail.Anchor = AnchorStyles.None;
-        thumbnail.Padding = new Padding(4);
-        thumbnail.BackColor = Color.FromArgb(30, 30, 30);
+        thumbnail.Dock = DockStyle.Fill;
+        thumbnail.Padding = new Padding(8);
+        thumbnail.Margin = Padding.Empty;
+        thumbnail.BackColor = PanelColor;
         thumbnail.Cursor = Cursors.Hand;
         thumbnail.AccessibleName = $"Canvas preview for {name}";
         thumbnail.Click += (_, _) => open();
         card.Controls.Add(thumbnail, 0, 0);
-        card.SetColumnSpan(thumbnail, 2);
 
-        var openButton = CreateButton(name);
-        openButton.Dock = DockStyle.Fill;
-        openButton.Click += (_, _) => open();
-        card.Controls.Add(openButton, 0, 1);
-        card.SetColumnSpan(openButton, 2);
+        var title = new Label
+        {
+            Text = name,
+            Dock = DockStyle.Fill,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = ForeColor,
+            Margin = new Padding(0, 5, 0, 0),
+            Cursor = Cursors.Hand,
+            AccessibleName = $"Open project {name}"
+        };
+        title.Click += (_, _) => open();
+        card.Controls.Add(title, 0, 1);
 
-        var details = new Label
+        var edited = new Label
         {
             Text = detailText,
-            AutoSize = true,
-            Margin = new Padding(3, 5, 3, 5)
+            Dock = DockStyle.Fill,
+            ForeColor = Color.FromArgb(165, 165, 180),
+            Font = SystemFonts.StatusFont,
+            Margin = Padding.Empty,
+            Cursor = Cursors.Hand
         };
-        card.Controls.Add(details, 0, 2);
-        card.SetColumnSpan(details, 2);
+        edited.Click += (_, _) => open();
+        card.Controls.Add(edited, 0, 2);
 
-        var removeButton = CreateButton("Remove");
-        removeButton.Dock = DockStyle.Fill;
-        removeButton.Click += (_, _) => remove();
-        card.Controls.Add(removeButton, 0, 3);
-
-        var deleteButton = CreateButton("Delete");
-        deleteButton.Dock = DockStyle.Fill;
-        deleteButton.Click += (_, _) => delete();
-        card.Controls.Add(deleteButton, 1, 3);
+        var contextMenu = new ContextMenuStrip();
+        var removeItem = new ToolStripMenuItem("Remove from Recent");
+        removeItem.Click += (_, _) => remove();
+        var deleteItem = new ToolStripMenuItem("Delete Project...");
+        deleteItem.Click += (_, _) => delete();
+        contextMenu.Items.AddRange([removeItem, deleteItem]);
+        card.ContextMenuStrip = contextMenu;
+        thumbnail.ContextMenuStrip = contextMenu;
+        title.ContextMenuStrip = contextMenu;
+        edited.ContextMenuStrip = contextMenu;
+        card.Disposed += (_, _) => contextMenu.Dispose();
         return card;
+    }
+
+    private static string FormatRelativeEditedTime(DateTime edited)
+    {
+        TimeSpan elapsed = DateTime.Now - edited;
+        if (elapsed < TimeSpan.FromMinutes(1)) return "just now";
+        if (elapsed < TimeSpan.FromHours(1)) return $"{(int)elapsed.TotalMinutes} minutes ago";
+        if (edited.Date == DateTime.Today) return $"{Math.Max(1, (int)elapsed.TotalHours)} hours ago";
+        if (edited.Date == DateTime.Today.AddDays(-1)) return "yesterday";
+        if (elapsed < TimeSpan.FromDays(7)) return $"{Math.Max(1, elapsed.Days)} days ago";
+        return edited.ToString("MMM d, yyyy", CultureInfo.CurrentCulture);
     }
 
     private bool ConfirmDeleteProject(string name, string? path)
@@ -606,7 +781,7 @@ public partial class Form1 : Form
                 TileWidth = (int)tileWidth.Value,
                 TileHeight = (int)tileHeight.Value
             };
-            var project = new PixelProject(name.Text.Trim(), (int)width.Value, (int)height.Value, settings);
+            var project = PixelProject.CreateNew(name.Text.Trim(), (int)width.Value, (int)height.Value, settings);
             nextProjectNumber++;
             projects.Add(project);
             recentProjects.Add(project);
@@ -903,7 +1078,14 @@ public partial class Form1 : Form
         zoomBox.AccessibleName = "Canvas zoom percentage";
         var actualSize = CreateButton("1x");
         var fitCanvas = CreateButton("Fit");
-        var pixelGrid = new CheckBox { Text = "Pixel grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
+        var pixelGrid = new CheckBox
+        {
+            Text = "Pixel grid",
+            AutoSize = true,
+            Checked = true,
+            AccessibleName = "Pixel grid overlay",
+            Margin = new Padding(6, 9, 3, 0)
+        };
         var isometricGrid = new CheckBox { Text = "Iso grid", AutoSize = true, Margin = new Padding(6, 9, 3, 0) };
         var autoSelect = new CheckBox
         {
@@ -912,6 +1094,14 @@ public partial class Form1 : Form
             Margin = new Padding(6, 9, 3, 0),
             AccessibleName = "Auto select sprite layers",
             AccessibleDescription = "Automatically select the visible sprite layer under the pointer. Hold Ctrl to temporarily enable; Ctrl+Shift adds layers."
+        };
+        var brushSizeLabel = new Label
+        {
+            Text = "Brush: 1 px",
+            AutoSize = true,
+            Margin = new Padding(6, 9, 3, 0),
+            AccessibleName = "Current brush size",
+            AccessibleDescription = "Use ] to increase or [ to decrease the Pencil or Eraser brush size."
         };
         var snapMode = new ComboBox
         {
@@ -954,15 +1144,6 @@ public partial class Form1 : Form
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = ForeColor,
                 Padding = new Padding(6, 0, 0, 0)
-            });
-            section.Controls.Add(new Label
-            {
-                Text = "≡",
-                Dock = DockStyle.Right,
-                Width = 25,
-                TextAlign = ContentAlignment.MiddleCenter,
-                ForeColor = ForeColor,
-                Font = ToolbarIconFont
             });
             return section;
         }
@@ -1100,10 +1281,11 @@ public partial class Form1 : Form
             AccessibleName = "Select color palette",
             Margin = new Padding(0, 2, 2, 2)
         };
-        var createPaletteButton = CreateButton("+");
+        var createPaletteButton = CreateButton("");
         createPaletteButton.Size = new Size(25, 25);
         createPaletteButton.AccessibleName = "Create palette";
         createPaletteButton.Margin = new Padding(1, 1, 2, 1);
+        SetToolbarIcon(createPaletteButton, "plus");
         var deletePaletteButton = CreateButton("-");
         deletePaletteButton.Size = new Size(25, 25);
         deletePaletteButton.AccessibleName = "Delete palette";
@@ -1152,10 +1334,11 @@ public partial class Form1 : Form
         backgroundButton.Size = new Size(34, 28);
         backgroundButton.Margin = new Padding(1);
         backgroundButton.AccessibleName = "Background color";
-        var swapColorsButton = CreateButton("<->");
+        var swapColorsButton = CreateButton("");
         swapColorsButton.Size = new Size(28, 28);
         swapColorsButton.Margin = new Padding(1);
         swapColorsButton.AccessibleName = "Swap foreground and background colors";
+        SetToolbarIcon(swapColorsButton, "swap-colors");
         colorTargets.Controls.Add(foregroundButton);
         colorTargets.Controls.Add(backgroundButton);
         colorTargets.Controls.Add(swapColorsButton);
@@ -1201,6 +1384,7 @@ public partial class Form1 : Form
         header.Controls.Add(gridSettingsButton);
         AddToolbarSeparator();
         header.Controls.Add(autoSelect);
+        header.Controls.Add(brushSizeLabel);
         AddToolbarSeparator();
         header.Controls.Add(projectLabel);
         var viewport = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
@@ -1210,6 +1394,7 @@ public partial class Form1 : Form
         viewport.RowStyles.Add(new RowStyle(SizeType.Absolute, SystemInformation.HorizontalScrollBarHeight));
         workspace.Controls.Add(viewport, 1, 0);
         canvas = new EditorCanvas(project) { Dock = DockStyle.Fill, BackColor = BackColor, Margin = Padding.Empty };
+        void UpdateBrushSizeLabel() => brushSizeLabel.Text = $"Brush: {canvas.BrushSize} px";
         bool autoSelectPreference = autoSelect.Checked;
         bool syncingAutoSelect = false;
         void UpdateAutoSelectMode(bool controlDown)
@@ -1275,6 +1460,7 @@ public partial class Form1 : Form
         actualSize.Click += (_, _) => canvas.SetActualSize();
         fitCanvas.Click += (_, _) => canvas.FitCanvas();
         pixelGrid.CheckedChanged += (_, _) => { canvas.ShowPixelGrid = pixelGrid.Checked; canvas.Invalidate(); };
+        canvas.ShowPixelGrid = pixelGrid.Checked;
         bool updatingGridControls = false;
         gridSettingsButton.Click += (_, _) => ShowGridSettings(project, canvas);
         isometricGrid.CheckedChanged += (_, _) =>
@@ -1470,6 +1656,20 @@ public partial class Form1 : Form
         var previousFrame = FrameButton("Previous");
         var nextFrame = FrameButton("Next");
         var playPause = FrameButton("Play");
+        playPause.Text = "";
+        playPause.AutoSize = false;
+        playPause.Size = new Size(28, 28);
+        playPause.Padding = Padding.Empty;
+        playPause.ImageAlign = ContentAlignment.MiddleCenter;
+        Image playIcon = LoadToolbarImage("play");
+        Image pauseIcon = LoadToolbarImage("pause");
+        playPause.Image = playIcon;
+        playPause.AccessibleDescription = "Start timeline playback.";
+        playPause.Disposed += (_, _) =>
+        {
+            playIcon.Dispose();
+            pauseIcon.Dispose();
+        };
         playPause.AccessibleName = "Play animation";
         timelineControls.Controls.Add(new Label
         {
@@ -1655,7 +1855,7 @@ public partial class Form1 : Form
                 for (int x = 0; x < size; x += checkerCellSize)
                     if (((x / checkerCellSize) + (y / checkerCellSize)) % 2 == 0)
                         graphics.FillRectangle(checkerBrush, x, y, checkerCellSize, checkerCellSize);
-            float scale = Math.Min((size - 8f) / project.Width, (size - 8f) / project.Height);
+            float scale = Math.Min(size / (float)project.Width, size / (float)project.Height);
             float width = project.Width * scale;
             float height = project.Height * scale;
             var bounds = new RectangleF((size - width) / 2, (size - height) / 2, width, height);
@@ -1722,8 +1922,9 @@ public partial class Form1 : Form
             canvas.IsPlaybackPreview = false;
             canvas.Enabled = true;
             canvas.Invalidate();
-            playPause.Text = "Play";
+            playPause.Image = playIcon;
             playPause.AccessibleName = "Play animation";
+            playPause.AccessibleDescription = "Start timeline playback.";
         }
         exportFramesButton.Click += async (_, _) =>
         {
@@ -1744,8 +1945,9 @@ public partial class Form1 : Form
             isPlaying = true;
             canvas.IsPlaybackPreview = true;
             canvas.Enabled = false;
-            playPause.Text = "Pause";
+            playPause.Image = pauseIcon;
             playPause.AccessibleName = "Pause animation";
+            playPause.AccessibleDescription = "Pause timeline playback.";
             canvas.Invalidate();
             ScheduleActiveFrame();
         }
@@ -2891,7 +3093,7 @@ public partial class Form1 : Form
         EventHandler changed = (_, _) => UpdateControls();
         project.Changed += changed;
         layout.Disposed += (_, _) => project.Changed -= changed;
-        UpdateControls();
+        SelectTool(pencil);
 
         Control? FindFocusedControl(Control root)
         {
@@ -2988,6 +3190,7 @@ public partial class Form1 : Form
                     break;
                 case "edit.deselect": canvas.FinishStroke(); canvas.ClearSelection(); break;
                 case "edit.delete": return DeleteCanvasContent();
+                case "color.swap": swapColorsButton.PerformClick(); break;
                 case "edit.preferences": ShowWorkspacePreferences(dockManager); break;
                 case "edit.keyboardShortcuts": OpenKeyboardShortcuts(); break;
                 case "tool.pencil": SelectTool(pencil); break;
@@ -3001,6 +3204,14 @@ public partial class Form1 : Form
                 case "tool.move": SelectTool(move); break;
                 case "tool.hand": SelectTool(hand); break;
                 case "tool.zoom": SelectTool(zoomTool); break;
+                case "tool.brushSizeDecrease":
+                    if (!canvas.AdjustBrushSize(-1)) return false;
+                    UpdateBrushSizeLabel();
+                    break;
+                case "tool.brushSizeIncrease":
+                    if (!canvas.AdjustBrushSize(1)) return false;
+                    UpdateBrushSizeLabel();
+                    break;
                 case "canvas.zoomIn": canvas.ZoomAtCenter(1.25f); break;
                 case "canvas.zoomOut": canvas.ZoomAtCenter(0.8f); break;
                 case "canvas.fit": canvas.FitCanvas(); break;
@@ -3082,6 +3293,12 @@ public partial class Form1 : Form
                 temporaryEyedropperActive = true;
                 SelectTool(eyedropper);
             }
+            if (temporaryEyedropperActive &&
+                (e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
             if (e.KeyCode == Keys.Space && !e.Control && !e.Alt && !e.Shift)
             {
                 canvas.SpaceDown = true;
@@ -3094,7 +3311,7 @@ public partial class Form1 : Form
             {
                 bool editsFocusedText = IsTextInputFocused() && command.Id is
                     "edit.undo" or "edit.redo" or "edit.cut" or "edit.copy" or "edit.paste" or
-                    "edit.selectAll" or "edit.delete";
+                    "edit.selectAll" or "edit.delete" or "color.swap";
                 if (!editsFocusedText &&
                     (command.Context == ShortcutContext.Global || !IsArrowInputFocused(this)) &&
                     DispatchShortcut(command))
@@ -3250,10 +3467,17 @@ public partial class Form1 : Form
 
         KeyEventHandler releaseSpace = (_, e) =>
         {
+            bool wasTemporaryEyedropperActive = temporaryEyedropperActive;
             if (e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu || !e.Alt)
             {
                 SetZoomModifierIcon(false);
                 RestoreTemporaryEyedropper();
+            }
+            if (wasTemporaryEyedropperActive &&
+                (e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu))
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
             }
             if (e.KeyCode is Keys.ControlKey or Keys.LControlKey or Keys.RControlKey)
                 UpdateAutoSelectMode((Control.ModifierKeys & Keys.Control) != 0);
@@ -4477,7 +4701,7 @@ public partial class Form1 : Form
         string? resourceName = name switch
         {
             "move" or "select" or "open" or "save" or "undo" or "redo" or "new" or "pencil" or "eraser" or "fill" or "eyedropper" or
-                "rectangle" or "ellipse" or "line" or "hand" => name,
+                "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" => name,
             "zoom" => "zoom-in",
             _ => null
         };
@@ -4505,7 +4729,7 @@ public partial class Form1 : Form
     private static Image LoadToolbarImage(string name)
     {
         using Stream iconStream = typeof(Form1).Assembly.GetManifestResourceStream(
-            $"Z_Bit.Assets.Toolbar.{name}.png")
+            $"Zainypix.Assets.Toolbar.{name}.png")
             ?? throw new InvalidOperationException($"The {name} toolbar icon resource could not be loaded.");
         using Image source = Image.FromStream(iconStream);
         return new Bitmap(source);
@@ -4684,6 +4908,8 @@ public partial class Form1 : Form
         private bool duplicateWholeLayerOnMove;
         private bool duplicateWholeLayerUndo;
         private bool duplicateSelectionOnMove;
+        private Point? brushCursorLocation;
+        private int brushSize = 1;
         private Bitmap? movingPreview;
         private Dictionary<PixelLayer, Bitmap>? movingLayerPreviews;
         private PixelLayer[] selectedLayersForMove = [];
@@ -4732,6 +4958,53 @@ public partial class Form1 : Form
         {
             Cursor = IsPickingOrigin ? Cursors.Cross : panning ? Cursors.Hand :
                 IsMove ? Cursors.SizeAll : IsHand ? Cursors.Hand : Cursors.Cross;
+            Invalidate();
+        }
+        internal int BrushSize => brushSize;
+        internal bool AdjustBrushSize(int amount)
+        {
+            if ((!IsPencil && !IsEraser) || amount is not (-1 or 1))
+                return false;
+            int updatedSize = Math.Clamp(brushSize + amount, 1, PixelProject.MaximumBrushSize);
+            if (updatedSize != brushSize)
+            {
+                brushSize = updatedSize;
+                Invalidate();
+            }
+            return true;
+        }
+
+        private void DrawBrushCursor(Graphics graphics, Point location)
+        {
+            if ((!IsPencil && !IsEraser) || IsPlaybackPreview || IsPickingOrigin || panning ||
+                !TryGetPixel(location, out Point pixel))
+                return;
+
+            pixel = SnapPoint(pixel);
+            RectangleF canvasBounds = CanvasBounds();
+            float scale = canvasBounds.Width / Project.Width;
+            if (scale <= 0) return;
+            int left = pixel.X - brushSize / 2;
+            int top = pixel.Y - brushSize / 2;
+            var footprint = new RectangleF(
+                canvasBounds.Left + left * scale,
+                canvasBounds.Top + top * scale,
+                brushSize * scale,
+                brushSize * scale);
+
+            GraphicsState state = graphics.Save();
+            try
+            {
+                graphics.SetClip(canvasBounds, CombineMode.Intersect);
+                using var halo = new Pen(Color.White, 2);
+                using var outline = new Pen(Color.Black, 1);
+                graphics.DrawRectangle(halo, footprint.X, footprint.Y, footprint.Width, footprint.Height);
+                graphics.DrawRectangle(outline, footprint.X, footprint.Y, footprint.Width, footprint.Height);
+            }
+            finally
+            {
+                graphics.Restore(state);
+            }
         }
         private void RestoreToolCursor() => UpdateToolCursor();
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -5187,6 +5460,8 @@ public partial class Form1 : Form
                 }
                 DrawSelectionOutline(e.Graphics, selected, bounds, scale);
             }
+            if (brushCursorLocation is Point cursorLocation)
+                DrawBrushCursor(e.Graphics, cursorLocation);
         }
 
         internal void SetSelection(Rectangle region)
@@ -5319,6 +5594,8 @@ public partial class Form1 : Form
 
         protected override void OnMouseDown(MouseEventArgs e)
         {
+            brushCursorLocation = e.Location;
+            Invalidate();
             base.OnMouseDown(e);
             Focus();
             if (IsPickingOrigin && e.Button == MouseButtons.Left && TryGetPixel(e.Location, out Point originPoint))
@@ -5385,12 +5662,6 @@ public partial class Form1 : Form
                 BeginMove(point, (modifiers & Keys.Alt) != 0);
                 return;
             }
-            if (Project.ActiveLayer.Locked)
-            {
-                MessageBox.Show(this, "Unlock the selected layer before drawing.", "Layer Locked",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
             if (!Project.ActiveLayer.Visible)
             {
                 MessageBox.Show(this, "Show the selected layer before drawing.", "Layer Hidden",
@@ -5414,6 +5685,12 @@ public partial class Form1 : Form
                 Project.FloodFill(point, DrawingColor);
                 return;
             }
+            if (Project.ActiveLayer.Locked)
+            {
+                MessageBox.Show(this, "Unlock the selected layer before drawing.", "Layer Locked",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             point = SnapPoint(point);
             if (IsPencil && TryDrawShiftLine(point, ModifierKeys)) return;
             Project.BeginStroke(IsEraser ? Color.FromArgb(0, 0, 0, 0) : DrawingColor);
@@ -5422,7 +5699,7 @@ public partial class Form1 : Form
             previous = point;
             pencilStrokeStart = IsPencil ? point : null;
             if (IsPencil) lastPencilPoint = point;
-            Project.DrawLine(point, point);
+            Project.DrawLine(point, point, brushSize);
         }
 
         internal void BeginMove(Point point, bool altDrag)
@@ -5528,6 +5805,11 @@ public partial class Form1 : Form
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            if (brushCursorLocation != e.Location)
+            {
+                brushCursorLocation = e.Location;
+                Invalidate();
+            }
             base.OnMouseMove(e);
             if (panning)
             {
@@ -5585,7 +5867,7 @@ public partial class Form1 : Form
                 point = SnapPoint(point);
                 if (IsPencil && (ModifierKeys & Keys.Shift) != 0 && pencilStrokeStart is Point start)
                     point = ConstrainPencilPoint(start, point);
-                Project.DrawLine(previous ?? point, point);
+                Project.DrawLine(previous ?? point, point, brushSize);
                 previous = point;
                 if (IsPencil) lastPencilPoint = point;
             }
@@ -5597,6 +5879,8 @@ public partial class Form1 : Form
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            brushCursorLocation = e.Location;
+            Invalidate();
             base.OnMouseUp(e);
             if (panning && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Middle))
             {
@@ -5610,6 +5894,20 @@ public partial class Form1 : Form
                 if (lineStart is not null) lineEnd = SnapPoint(GetClampedPixel(e.Location));
                 FinishStroke();
             }
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            brushCursorLocation = PointToClient(Cursor.Position);
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            brushCursorLocation = null;
+            Invalidate();
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
@@ -5735,7 +6033,7 @@ public partial class Form1 : Form
                 return false;
 
             Project.BeginStroke(DrawingColor);
-            Project.DrawLine(start, point);
+            Project.DrawLine(start, point, brushSize);
             Project.EndStroke();
             lastPencilPoint = point;
             return true;

@@ -4,7 +4,7 @@ using System.Drawing.Imaging;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using Z_Bit;
+using Zainypix;
 
 internal static class Program
 {
@@ -66,10 +66,88 @@ static void CheckComposite(PixelProject project, int red, int blue)
         "Composite does not reflect layer order, visibility, or opacity.");
 }
 
+static void CheckApplicationIcon()
+{
+    using Stream resource = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zbit.ico")
+        ?? throw new Exception("The application icon resource is missing.");
+    using var resourceBytes = new MemoryStream();
+    resource.CopyTo(resourceBytes);
+    byte[] data = resourceBytes.ToArray();
+    int count = BitConverter.ToUInt16(data, 4);
+    var sizes = new HashSet<int>();
+    for (int i = 0; i < count; i++)
+    {
+        int directoryOffset = 6 + 16 * i;
+        int width = data[directoryOffset] == 0 ? 256 : data[directoryOffset];
+        int height = data[directoryOffset + 1] == 0 ? 256 : data[directoryOffset + 1];
+        int length = checked((int)BitConverter.ToUInt32(data, directoryOffset + 8));
+        int offset = checked((int)BitConverter.ToUInt32(data, directoryOffset + 12));
+        Check(width == height && offset >= 0 && length > 0 && offset + length <= data.Length,
+            "The application icon contains an invalid square image entry.");
+        sizes.Add(width);
+        if (width is not (16 or 32)) continue;
+
+        using var imageStream = new MemoryStream(data, offset, length);
+        using var image = Image.FromStream(imageStream);
+        using var bitmap = new Bitmap(image);
+        int left = width;
+        int top = height;
+        int right = 0;
+        int bottom = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                if (bitmap.GetPixel(x, y).A < 32) continue;
+                left = Math.Min(left, x);
+                top = Math.Min(top, y);
+                right = Math.Max(right, x + 1);
+                bottom = Math.Max(bottom, y + 1);
+            }
+        }
+        Check(right - left >= width * 0.9 && bottom - top >= height * 0.9,
+            $"The {width}x{height} taskbar icon artwork has excessive empty padding.");
+    }
+
+    Check(sizes.SetEquals([16, 24, 32, 48, 64, 128, 256]),
+        "The application icon is missing a standard Windows icon resolution.");
+}
+
+CheckApplicationIcon();
+
 using (var emptyProject = new PixelProject("Empty", 2, 2))
 {
     Check(!emptyProject.IsDirty && !emptyProject.HasEdits,
         "A new empty canvas should not prompt for saving when the application closes.");
+}
+
+using (var newProject = PixelProject.CreateNew("Default layers", 2, 2,
+    ProjectGridSettings.Standard(2, 2)))
+{
+    Check(newProject.Layers.Count == 2 &&
+        newProject.Layers[0].Name == "Background" &&
+        newProject.Layers[0].Locked &&
+        newProject.Layers[0].Image.GetPixel(0, 0).ToArgb() == Color.FromArgb(96, 96, 96).ToArgb() &&
+        newProject.ActiveLayer == newProject.Layers[1] &&
+        newProject.ActiveLayer.Name == "Layer1" &&
+        !newProject.ActiveLayer.Locked &&
+        newProject.ActiveLayer.Image.GetPixel(0, 0).A == 0 &&
+        !newProject.IsDirty && !newProject.HasEdits,
+        "A new project did not start with a locked gray Background and selected, empty Layer1.");
+}
+
+using (var brushProject = new PixelProject("Brush size", 5, 5))
+{
+    brushProject.BeginStroke(Color.Red);
+    brushProject.DrawLine(new Point(2, 2), new Point(2, 2), 3);
+    brushProject.EndStroke();
+    Check(Enumerable.Range(1, 3).All(y => Enumerable.Range(1, 3).All(x =>
+            brushProject.Image.GetPixel(x, y).ToArgb() == Color.Red.ToArgb())) &&
+        brushProject.Image.GetPixel(0, 0).A == 0,
+        "A three-pixel brush did not draw a centered square footprint.");
+    brushProject.Undo();
+    Check(brushProject.Image.GetPixel(2, 2).A == 0 && brushProject.CanRedo,
+        "Undo did not reverse the entire brush stroke.");
 }
 
 using (var project = new PixelProject("Layers", 2, 2))
@@ -119,6 +197,23 @@ using (var project = new PixelProject("Layers", 2, 2))
     project.Undo();
     Check(top.Image.GetPixel(0, 0).A == 0 && bottom.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
         "Undo of drawing modified the currently selected layer instead of the original layer.");
+}
+
+using (var lockedFillProject = new PixelProject("Fill locked layer", 2, 2))
+{
+    lockedFillProject.SetLayerLocked(true);
+    lockedFillProject.FloodFill(Point.Empty, Color.Red);
+    Check(lockedFillProject.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
+        "Flood fill could not edit a locked layer.");
+    lockedFillProject.Undo();
+    Check(lockedFillProject.Image.GetPixel(0, 0).A == 0,
+        "Undo did not reverse a fill on a locked layer.");
+    lockedFillProject.Redo();
+    Check(lockedFillProject.Image.GetPixel(1, 1).ToArgb() == Color.Red.ToArgb(),
+        "Redo did not restore a fill on a locked layer.");
+    lockedFillProject.SetLayerVisible(false);
+    try { lockedFillProject.FloodFill(Point.Empty, Color.Blue); throw new Exception("A hidden layer accepted a fill."); }
+    catch (InvalidOperationException) { }
 }
 
 using (var project = new PixelProject("Discarded redo", 2, 2))
@@ -476,7 +571,10 @@ try
         shortcutDefaults.GetBinding("tool.eraser")?.Key == Keys.E &&
         shortcutDefaults.GetBinding("tool.fill")?.Key == Keys.G &&
         shortcutDefaults.GetBinding("tool.zoom")?.Key == Keys.Z &&
-        shortcutDefaults.GetBinding("tool.move")?.Key == Keys.V,
+        shortcutDefaults.GetBinding("tool.move")?.Key == Keys.V &&
+        shortcutDefaults.GetBinding("color.swap")?.Key == Keys.X &&
+        shortcutDefaults.GetBinding("tool.brushSizeDecrease")?.Key == Keys.OemOpenBrackets &&
+        shortcutDefaults.GetBinding("tool.brushSizeIncrease")?.Key == Keys.OemCloseBrackets,
         "The requested default tool shortcuts were not registered.");
     KeyboardShortcutConfiguration shortcutConflict = shortcutDefaults.Clone();
     Check(!shortcutConflict.TrySetBinding("tool.zoom",
@@ -729,10 +827,44 @@ try
         typeof(Form1).GetMethod("ShowMainMenu",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(recentForm, null);
-        Button[] recentButtons = ControlsWithin(recentForm).OfType<Button>().ToArray();
-        Check(recentButtons.Any(button => button.Text == "Saved Project") &&
-            recentButtons.All(button => button.Text != "Unsaved Draft"),
+        Control[] mainMenuControls = ControlsWithin(recentForm).ToArray();
+        Panel mainMenuSidebar = mainMenuControls.OfType<Panel>()
+            .Single(panel => panel.AccessibleName == "Main menu sidebar");
+        TableLayoutPanel mainMenuContent = mainMenuControls.OfType<TableLayoutPanel>()
+            .Single(panel => panel.AccessibleName == "Main menu content");
+        Check(mainMenuSidebar.BackColor == Color.FromArgb(45, 45, 61) &&
+            mainMenuContent.BackColor == recentForm.BackColor,
+            "The main menu colors do not match the editor theme.");
+        string expectedAppVersion = typeof(Form1).Assembly.GetName().Version!.ToString(3);
+        TableLayoutPanel sidebarBranding = mainMenuControls.OfType<TableLayoutPanel>()
+            .Single(panel => panel.AccessibleName == "Sidebar branding");
+        PictureBox appLogo = mainMenuControls.OfType<PictureBox>()
+            .Single(pictureBox => pictureBox.AccessibleName == "Zbit logo");
+        Button homeNavigationButton = mainMenuControls.OfType<Button>()
+            .Single(button => button.Text == "Home");
+        Label versionLabel = mainMenuControls.OfType<Label>()
+            .Single(label => label.AccessibleName == "Application version");
+        Check(versionLabel.Text == $"Version {expectedAppVersion}" &&
+            sidebarBranding.GetRow(appLogo) < sidebarBranding.GetRow(versionLabel) &&
+            appLogo.Image is Image logoArtwork && logoArtwork.Width > logoArtwork.Height &&
+            appLogo.Width == homeNavigationButton.Width && appLogo.Anchor.HasFlag(AnchorStyles.Left) &&
+            versionLabel.Width == homeNavigationButton.Width &&
+            versionLabel.TextAlign == ContentAlignment.MiddleCenter,
+            "The main menu logo or its version label is missing.");
+        Check(mainMenuControls.OfType<Label>().Any(label => label.Text == "Recent") &&
+            mainMenuControls.OfType<Button>().Any(button => button.Text == "Check for Updates") &&
+            mainMenuControls.OfType<Button>().Any(button => button.Text == "Create New"),
+            "The main menu gallery or its left-side actions are missing.");
+        Check(mainMenuControls.OfType<Label>().Any(label =>
+                label.AccessibleName == "Open project Saved Project") &&
+            mainMenuControls.All(control => control.AccessibleName != "Open project Unsaved Draft"),
             "The recent-project list includes unsaved projects or omits saved projects.");
+        TextBox recentFilter = mainMenuControls.OfType<TextBox>()
+            .Single(textBox => textBox.AccessibleName == "Filter recent projects");
+        recentFilter.Text = "no matching project";
+        Check(ControlsWithin(recentForm).OfType<Label>()
+                .Any(label => label.Text == "No recent projects match your filter."),
+            "The recent-project filter did not show an empty result state.");
     }
     using (var moveProject = new PixelProject("Move Outside Canvas", 16, 16))
     using (Form1 moveForm = CreateTestForm())
@@ -746,6 +878,8 @@ try
             .Invoke(moveForm, [moveProject]);
         Application.DoEvents();
         MenuStrip editorMenuStrip = ControlsWithin(moveForm).OfType<MenuStrip>().Single();
+        Check(!ControlsWithin(moveForm).OfType<Label>().Any(label => label.Text == "≡"),
+            "Decorative section-menu icons were still shown in the tools panel.");
         ToolStripMenuItem editMenuItem = editorMenuStrip.Items.OfType<ToolStripMenuItem>()
             .Single(item => item.Text == "Edit");
         ToolStripMenuItem preferencesMenuItem = editMenuItem.DropDownItems.OfType<ToolStripMenuItem>()
@@ -779,6 +913,12 @@ try
         Control canvas = ControlsWithin(moveForm).Single(control => control.GetType().Name == "EditorCanvas");
         Type canvasType = canvas.GetType();
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var pencilCursorButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Pencil");
+        Check((bool)canvasType.GetProperty("IsPencil", flags)!.GetValue(canvas)! &&
+            canvas.Cursor == Cursors.Cross &&
+            pencilCursorButton.BackColor == Color.FromArgb(45, 93, 160),
+            "A newly opened project did not select Pencil with its crosshair cursor.");
         var moveCursorButton = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Move");
         moveCursorButton.PerformClick();
@@ -789,8 +929,6 @@ try
         handCursorButton.PerformClick();
         Check(canvas.Cursor == Cursors.Hand,
             "The Hand tool did not use the standard hand cursor.");
-        var pencilCursorButton = (Button)ControlsWithin(moveForm).Single(control =>
-            control.AccessibleName == "Pencil");
         pencilCursorButton.PerformClick();
         Check(canvas.Cursor == Cursors.Cross,
             "The Pencil tool did not use the standard crosshair cursor.");
@@ -838,16 +976,35 @@ try
         CheckToolShortcut(Keys.V, "IsMove");
         CheckToolShortcut(Keys.E, "IsEraser");
         CheckToolShortcut(Keys.B, "IsPencil");
-        formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Menu)]);
-        Check((bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
-            "Holding Alt while using Pencil did not temporarily select Eyedropper.");
+        var brushSizeProperty = canvasType.GetProperty("BrushSize", flags)!;
+        var increaseBrushSize = new KeyEventArgs(Keys.OemCloseBrackets);
+        formKeyDown.Invoke(moveForm, [increaseBrushSize]);
+        Check(increaseBrushSize.SuppressKeyPress && (int)brushSizeProperty.GetValue(canvas)! == 2 &&
+            ControlsWithin(moveForm).OfType<Label>().Any(label => label.Text == "Brush: 2 px"),
+            "The ] key did not increase and display the pencil brush size.");
+        var decreaseBrushSize = new KeyEventArgs(Keys.OemOpenBrackets);
+        formKeyDown.Invoke(moveForm, [decreaseBrushSize]);
+        Check(decreaseBrushSize.SuppressKeyPress && (int)brushSizeProperty.GetValue(canvas)! == 1,
+            "The [ key did not decrease the brush size to one pixel.");
+        CheckToolShortcut(Keys.E, "IsEraser");
+        formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.OemCloseBrackets)]);
+        Check((int)brushSizeProperty.GetValue(canvas)! == 2,
+            "The brush size shortcut did not also adjust the Eraser.");
+        CheckToolShortcut(Keys.B, "IsPencil");
+        var altDown = new KeyEventArgs(Keys.Menu);
+        formKeyDown.Invoke(moveForm, [altDown]);
+        Check(altDown.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
+            "Holding Alt while using Pencil did not select Eyedropper and suppress the menu accelerator.");
         Point samplePixel = ScreenPointForPixel(5, 0);
         mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, samplePixel.X, samplePixel.Y, 0)]);
         Check((bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
             "Sampling a color restored Pencil before Alt was released.");
         mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, samplePixel.X, samplePixel.Y, 0)]);
-        formKeyUp.Invoke(moveForm, [new KeyEventArgs(Keys.Menu)]);
-        Check((bool)canvasType.GetProperty("IsPencil", flags)!.GetValue(canvas)!,
+        var altUp = new KeyEventArgs(Keys.Menu);
+        formKeyUp.Invoke(moveForm, [altUp]);
+        Check(altUp.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsPencil", flags)!.GetValue(canvas)!,
             "Releasing Alt did not restore the Pencil tool.");
         CheckToolShortcut(Keys.V, "IsMove");
 
@@ -1165,6 +1322,29 @@ try
             ControlsWithin(moveForm).Any(control =>
                 control.AccessibleName == $"Palette color {ColorHex.Format(paletteTestColor)}"),
             "Adding the current color did not save it to the palette without a color dialog.");
+        var swapColorsButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Swap foreground and background colors");
+        var foregroundColorButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Foreground color");
+        var backgroundColorButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Background color");
+        Check(swapColorsButton.Image is Bitmap swapIcon && swapIcon.Size == new Size(24, 24),
+            "The foreground/background swap button did not display its icon.");
+        Color previousForeground = foregroundColorButton.BackColor;
+        Color previousBackground = backgroundColorButton.BackColor;
+        swapColorsButton.PerformClick();
+        Application.DoEvents();
+        Check(foregroundColorButton.BackColor == previousBackground &&
+            backgroundColorButton.BackColor == previousForeground,
+            "Swapping foreground and background colors did not exchange their displayed colors.");
+        canvas.Focus();
+        Application.DoEvents();
+        var swapColorsShortcut = new KeyEventArgs(Keys.X);
+        formKeyDown.Invoke(moveForm, [swapColorsShortcut]);
+        Check(swapColorsShortcut.SuppressKeyPress &&
+            foregroundColorButton.BackColor == previousForeground &&
+            backgroundColorButton.BackColor == previousBackground,
+            "The X shortcut did not swap the foreground and background colors.");
     }
     using (var altMoveProject = new PixelProject("Alt-drag duplicate", 8, 8))
     using (Form1 altMoveForm = CreateTestForm())
@@ -1302,6 +1482,9 @@ try
 
         var createPaletteButton = (Button)ControlsWithin(paletteForm).Single(control =>
             control.AccessibleName == "Create palette");
+        Check(createPaletteButton.Text == "" &&
+            createPaletteButton.Image is Bitmap plusIcon && plusIcon.Size == new Size(24, 24),
+            "The create-palette button did not display its plus icon.");
         string? suggestedPaletteName = null;
         using (var promptTimer = new System.Windows.Forms.Timer { Interval = 25 })
         {
@@ -1475,6 +1658,49 @@ try
         Check(horizontal == new Point(7, 2) && vertical == new Point(2, 7),
             "Shift-drag did not constrain pencil strokes to parallel horizontal or vertical lines.");
     }
+    using (var lockedFillProject = new PixelProject("Fill locked layer UI", 4, 4))
+    using (Form1 lockedFillForm = CreateTestForm())
+    {
+        lockedFillProject.SetLayerLocked(true);
+        lockedFillForm.StartPosition = FormStartPosition.Manual;
+        lockedFillForm.Bounds = new Rectangle(100, 100, 900, 600);
+        lockedFillForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(lockedFillForm, [lockedFillProject]);
+        Application.DoEvents();
+
+        ((Button)ControlsWithin(lockedFillForm).Single(control =>
+            control.AccessibleName == "Fill bucket")).PerformClick();
+        Control canvas = ControlsWithin(lockedFillForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        Type canvasType = canvas.GetType();
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        canvasType.GetMethod("SetActualSize", flags)!.Invoke(canvas, null);
+        canvasType.GetProperty("DrawingColor", flags)!.SetValue(canvas, Color.Red);
+        RectangleF bounds = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
+        Point fillPoint = new(
+            (int)Math.Floor(bounds.Left + bounds.Width / (2 * lockedFillProject.Width)),
+            (int)Math.Floor(bounds.Top + bounds.Height / (2 * lockedFillProject.Height)));
+        var mouseDown = canvasType.GetMethod("OnMouseDown", flags)!;
+        using (var dismissLockedPrompt = new System.Windows.Forms.Timer { Interval = 25 })
+        {
+            dismissLockedPrompt.Tick += (_, _) =>
+            {
+                IntPtr dialog = FindWindow(null, "Layer Locked");
+                if (dialog == IntPtr.Zero) return;
+                PostMessage(dialog, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                dismissLockedPrompt.Stop();
+            };
+            dismissLockedPrompt.Start();
+            mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, fillPoint.X, fillPoint.Y, 0)]);
+            dismissLockedPrompt.Stop();
+        }
+        Check(lockedFillProject.ActiveLayer.Locked &&
+            lockedFillProject.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            lockedFillProject.Image.GetPixel(3, 3).ToArgb() == Color.Red.ToArgb(),
+            "The Fill bucket did not fill a locked layer through the editor.");
+    }
     using (var layerUiProject = new PixelProject("Layer Controls", 8, 8))
     using (Form1 layerUiForm = CreateTestForm())
     {
@@ -1628,6 +1854,10 @@ try
                 .Invoke(editor, [editorProject]);
             Application.DoEvents();
             Control toolbarButton = ControlsWithin(editor).Single(control => control.AccessibleName == "New project");
+            var pixelGridToggle = (CheckBox)ControlsWithin(editor).Single(control =>
+                control.AccessibleName == "Pixel grid overlay");
+            Check(pixelGridToggle.Checked,
+                "The pixel grid checkbox was not enabled by default on the top toolbar.");
             var toolbar = (ScrollableControl)toolbarButton.Parent!;
             var animationControls = (ScrollableControl)ControlsWithin(editor)
                 .Single(control => control.AccessibleName == "Animation controls");
@@ -1678,6 +1908,9 @@ try
     using (var durationProject = new PixelProject("Per-frame duration", 8, 8))
     using (Form1 durationForm = CreateTestForm())
     {
+        Color thumbnailColor = Color.FromArgb(255, 20, 90, 160);
+        using (Graphics graphics = Graphics.FromImage(durationProject.ActiveLayer.Image))
+            graphics.Clear(thumbnailColor);
         durationProject.AddFrame();
         PixelFrame secondFrame = durationProject.ActiveFrame;
         durationProject.SelectFrame(0);
@@ -1693,8 +1926,43 @@ try
             control.AccessibleName == "Frame duration in milliseconds");
         var frameStrip = (FlowLayoutPanel)ControlsWithin(durationForm).Single(control =>
             control.AccessibleName == "Animation frames");
+        Bitmap firstFrameThumbnail = (Bitmap)frameStrip.Controls.OfType<Button>().Single(button =>
+            ReferenceEquals(button.Tag, durationProject.Frames[0])).Image!;
+        Check(firstFrameThumbnail.GetPixel(0, 0).ToArgb() == thumbnailColor.ToArgb() &&
+            firstFrameThumbnail.GetPixel(firstFrameThumbnail.Width - 1, firstFrameThumbnail.Height - 1)
+                .ToArgb() == thumbnailColor.ToArgb(),
+            "The animation thumbnail left a transparent border around the frame.");
         Check(ControlsWithin(durationForm).OfType<Label>().Any(label => label.Text == "Frame duration (ms)"),
             "The animation duration control is not identified as a per-frame setting.");
+        var playbackButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Play animation");
+        Bitmap playButtonImage = playbackButton.Image as Bitmap
+            ?? throw new Exception("The timeline Play button icon was not a bitmap.");
+        Check(playbackButton.Text == "" && playbackButton.Width == playbackButton.Height &&
+            playButtonImage.Size == new Size(24, 24),
+            "The timeline Play button did not display its supplied icon.");
+        playbackButton.PerformClick();
+        Image pauseButtonImage = playbackButton.Image!;
+        Check(playbackButton.AccessibleName == "Pause animation" &&
+            pauseButtonImage is Bitmap pauseIconImage && pauseIconImage.Size == new Size(24, 24) &&
+            !ReferenceEquals(playButtonImage, pauseButtonImage),
+            "Starting playback did not display the supplied Pause icon.");
+        int playbackFrameChanges = 0;
+        EventHandler playbackFrameChanged = (_, _) => playbackFrameChanges++;
+        durationProject.Changed += playbackFrameChanged;
+        var playbackDuration = System.Diagnostics.Stopwatch.StartNew();
+        while (playbackDuration.ElapsedMilliseconds < 350)
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+        durationProject.Changed -= playbackFrameChanged;
+        playbackButton.PerformClick();
+        Check(playbackFrameChanges >= 2,
+            "Timeline playback did not advance through frames while playing.");
+        Check(playbackButton.AccessibleName == "Play animation" &&
+            ReferenceEquals(playButtonImage, playbackButton.Image),
+            "Pausing playback did not restore the supplied Play icon.");
         frameDuration.Value = 175;
         Check(durationProject.Frames[0].DurationMilliseconds == 175 &&
             secondFrame.DurationMilliseconds == 100,

@@ -2,13 +2,11 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Zbit (Debug)",
-            "type": "coreclr",
+            "name": "Z-Bit Application",
+            "type": "dotnet",
             "request": "launch",
-            "preLaunchTask": "build Zbit",
-            "program": "${workspaceFolder}\\bin\\Debug\\net10.0-windows\\Z-Bit.exe",
-            "cwd": "${workspaceFolder}",
-            "console": "internalConsole",
+            "projectPath": "${workspaceFolder}\\Z-Bit.csproj",
+            "preLaunchTask": "build Z-Bit application",
             "stopAtEntry": false
         }
     ]

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal sealed record UserPalette(string Name, List<Color> Colors);
 

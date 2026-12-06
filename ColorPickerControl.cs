@@ -1,6 +1,6 @@
 using System.ComponentModel;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal sealed class ColorPickerControl : Control
 {

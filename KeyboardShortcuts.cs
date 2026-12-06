@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal enum ShortcutContext
 {
@@ -211,6 +211,7 @@ internal static class ShortcutCommandRegistry
         new("edit.selectAll", "Edit", "Select All", ShortcutContext.Global, Binding(Keys.A, Keys.Control)),
         new("edit.deselect", "Edit", "Deselect", ShortcutContext.Global, Binding(Keys.D, Keys.Control)),
         new("edit.delete", "Edit", "Delete Selection or Layer", ShortcutContext.Canvas, Binding(Keys.Delete)),
+        new("color.swap", "Colors", "Swap Foreground and Background Colors", ShortcutContext.Canvas, Binding(Keys.X)),
         new("edit.preferences", "Edit", "Preferences", ShortcutContext.Global, null),
         new("edit.keyboardShortcuts", "Edit", "Keyboard Shortcuts", ShortcutContext.Global, Binding(Keys.K, Keys.Control | Keys.Shift)),
         new("tool.pencil", "Tools", "Pencil", ShortcutContext.Canvas, Binding(Keys.B)),
@@ -224,6 +225,10 @@ internal static class ShortcutCommandRegistry
         new("tool.move", "Tools", "Move", ShortcutContext.Canvas, Binding(Keys.V)),
         new("tool.hand", "Tools", "Hand / Pan", ShortcutContext.Canvas, Binding(Keys.H)),
         new("tool.zoom", "Tools", "Zoom", ShortcutContext.Canvas, Binding(Keys.Z)),
+        new("tool.brushSizeDecrease", "Tools", "Decrease Brush Size", ShortcutContext.Canvas,
+            Binding(Keys.OemOpenBrackets)),
+        new("tool.brushSizeIncrease", "Tools", "Increase Brush Size", ShortcutContext.Canvas,
+            Binding(Keys.OemCloseBrackets)),
         new("canvas.zoomIn", "Canvas", "Zoom In", ShortcutContext.Canvas, Binding(Keys.Add, Keys.Control)),
         new("canvas.zoomOut", "Canvas", "Zoom Out", ShortcutContext.Canvas, Binding(Keys.Subtract, Keys.Control)),
         new("canvas.snapPixel", "Canvas", "Snap to Pixel", ShortcutContext.Global, null),
@@ -447,7 +452,7 @@ internal sealed class KeyboardShortcutStore(string path)
         }
 
         KeyboardShortcutConfiguration configuration = KeyboardShortcutConfiguration.CreateDefaults();
-        foreach (var (command, _) in known)
+        foreach (ShortcutCommandDefinition command in ShortcutCommandRegistry.Commands)
             configuration.TrySetBinding(command.Id, null, out _, out _);
         foreach (var (command, binding) in known)
         {
@@ -457,6 +462,12 @@ internal sealed class KeyboardShortcutStore(string path)
             if (conflict is not null)
                 throw new InvalidDataException($"{command.Name} conflicts with {conflict.Name}.");
             throw new InvalidDataException($"{command.Name}: {error}");
+        }
+        foreach (ShortcutCommandDefinition command in ShortcutCommandRegistry.Commands)
+        {
+            if (seen.Contains(command.Id)) continue;
+            if (command.DefaultBinding is KeyboardShortcutBinding defaultBinding)
+                configuration.TrySetBinding(command.Id, defaultBinding, out _, out _);
         }
         return configuration;
     }

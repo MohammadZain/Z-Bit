@@ -3,7 +3,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal sealed record RecentProjectEntry(
     string Path, string Name, int Width, int Height, DateTime LastEdited, DateTime LastSaved, string Thumbnail);

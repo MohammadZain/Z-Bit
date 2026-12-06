@@ -1,7 +1,7 @@
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal sealed class PixelLayer(string name, Bitmap image)
 {
@@ -115,6 +115,7 @@ internal sealed class PixelProject : IDisposable
     internal const int MaximumLayers = 64;
     internal const int MaximumFrames = 1000;
     internal const int MaximumFrameDurationMilliseconds = 60000;
+    internal const int MaximumBrushSize = 64;
     private readonly Stack<IEdit> undo = new();
     private readonly Stack<IEdit> redo = new();
     private readonly List<PixelFrame> frames = [];
@@ -151,6 +152,32 @@ internal sealed class PixelProject : IDisposable
         frames.Add(new PixelFrame("Frame 001", layers, activeLayer, 100));
         gridSettings = ProjectGridSettings.Standard(image.Width, image.Height);
         LastUpdated = DateTime.Now;
+    }
+
+    internal static PixelProject CreateNew(string name, int width, int height, ProjectGridSettings gridSettings)
+    {
+        var project = new PixelProject(name, width, height, gridSettings);
+        try
+        {
+            PixelLayer background = project.layers[0];
+            using (Graphics graphics = Graphics.FromImage(background.Image))
+                graphics.Clear(Color.FromArgb(96, 96, 96));
+            background.Name = "Background";
+            background.Locked = true;
+
+            var drawingLayer = new PixelLayer("Layer1",
+                new Bitmap(width, height, PixelFormat.Format32bppArgb));
+            project.layers.Add(drawingLayer);
+            project.ownedLayers.Add(drawingLayer);
+            project.activeLayer = drawingLayer;
+            project.SyncActiveFrame();
+            return project;
+        }
+        catch
+        {
+            project.Dispose();
+            throw;
+        }
     }
 
     public string Name { get; }
@@ -200,22 +227,35 @@ internal sealed class PixelProject : IDisposable
     }
 
     public void DrawLine(Point start, Point end)
+        => DrawLine(start, end, 1);
+
+    public void DrawLine(Point start, Point end, int brushSize)
     {
         if (currentStroke is null)
         {
             throw new InvalidOperationException("Start a stroke before drawing.");
         }
+        if (brushSize is < 1 or > MaximumBrushSize)
+            throw new ArgumentOutOfRangeException(nameof(brushSize));
 
         bool changed = false;
         foreach (Point point in LinePixels(start, end))
         {
-            if (point.X >= 0 && point.X < Width && point.Y >= 0 && point.Y < Height)
+            int brushLeft = point.X - brushSize / 2;
+            int brushTop = point.Y - brushSize / 2;
+            for (int brushY = 0; brushY < brushSize; brushY++)
             {
-                int previous = Image.GetPixel(point.X, point.Y).ToArgb();
-                if (previous != strokeColor)
+                int y = brushTop + brushY;
+                if (y < 0 || y >= Height) continue;
+                for (int brushX = 0; brushX < brushSize; brushX++)
                 {
-                    currentStroke.TryAdd(point, previous);
-                    Image.SetPixel(point.X, point.Y, Color.FromArgb(strokeColor));
+                    int x = brushLeft + brushX;
+                    if (x < 0 || x >= Width) continue;
+                    int previous = Image.GetPixel(x, y).ToArgb();
+                    if (previous == strokeColor) continue;
+                    var pixel = new Point(x, y);
+                    currentStroke.TryAdd(pixel, previous);
+                    Image.SetPixel(x, y, Color.FromArgb(strokeColor));
                     changed = true;
                 }
             }
@@ -256,7 +296,7 @@ internal sealed class PixelProject : IDisposable
 
     public void FloodFill(Point start, Color color)
     {
-        EnsureEditable();
+        EnsureVisible();
         if (currentStroke is not null)
         {
             throw new InvalidOperationException("Finish the current stroke before filling.");
@@ -1638,6 +1678,11 @@ internal sealed class PixelProject : IDisposable
     private void EnsureEditable()
     {
         if (activeLayer.Locked) throw new InvalidOperationException("The selected layer is locked.");
+        EnsureVisible();
+    }
+
+    private void EnsureVisible()
+    {
         if (!activeLayer.Visible) throw new InvalidOperationException("The selected layer is hidden.");
     }
 

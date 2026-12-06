@@ -36,6 +36,11 @@ context-aware conflicts, then saved separately from artwork in
 `%LocalAppData%\Zbit\keyboard-shortcuts.json`. The initial tool bindings are **B** for Pencil,
 **E** for Eraser, **G** for Fill, **V** for Move, and **Z** for Zoom.
 
+Pencil and Eraser share a 1-pixel square brush by default. Their crosshair cursor outlines the
+brush footprint; press **]** to grow it and **[** to shrink it, up to 64 pixels.
+While Pencil is selected, hold **Alt** to temporarily use the Eyedropper; Zbit consumes that
+modifier during the temporary switch so it does not activate the File menu. Releasing Alt restores Pencil.
+
 Portable backups use the `.zbitkeys` extension and contain versioned, human-readable JSON.
 Each binding records a stable command ID, its context, and modifier/key tokens:
 

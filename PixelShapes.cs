@@ -1,4 +1,4 @@
-namespace Z_Bit;
+namespace Zainypix;
 
 internal enum PixelShape
 {

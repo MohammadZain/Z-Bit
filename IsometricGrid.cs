@@ -1,4 +1,4 @@
-namespace Z_Bit;
+namespace Zainypix;
 
 internal readonly record struct GridLine(PointF Start, PointF End, bool IsMajor);
 

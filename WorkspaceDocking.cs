@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal enum WorkspaceDockLocation
 {

@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Z_Bit;
+namespace Zainypix;
 
 internal sealed record RecoveryEntry(Guid Id, string ProjectName, string? OriginalPath, DateTime SavedAt,
     Guid? SessionId = null);
