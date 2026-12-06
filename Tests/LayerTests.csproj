@@ -47,5 +47,15 @@
     <EmbeddedResource Include="..\Assets\Toolbar\swap-colors.png" LogicalName="Zainypix.Assets.Toolbar.swap-colors.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\play.png" LogicalName="Zainypix.Assets.Toolbar.play.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\pause.png" LogicalName="Zainypix.Assets.Toolbar.pause.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\next-frame.png" LogicalName="Zainypix.Assets.Toolbar.next-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\previous-frame.png" LogicalName="Zainypix.Assets.Toolbar.previous-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\earlier-frame.png" LogicalName="Zainypix.Assets.Toolbar.earlier-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\later-frame.png" LogicalName="Zainypix.Assets.Toolbar.later-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\add-frame.png" LogicalName="Zainypix.Assets.Toolbar.add-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\duplicate-frame.png" LogicalName="Zainypix.Assets.Toolbar.duplicate-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\copy-frame.png" LogicalName="Zainypix.Assets.Toolbar.copy-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\paste-frame.png" LogicalName="Zainypix.Assets.Toolbar.paste-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\delete-frame.png" LogicalName="Zainypix.Assets.Toolbar.delete-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\rename-frame.png" LogicalName="Zainypix.Assets.Toolbar.rename-frame.png" />
   </ItemGroup>
 </Project>

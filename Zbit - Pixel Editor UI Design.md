@@ -135,7 +135,7 @@ The toolbar should also expose the active project grid mode when useful. For iso
 - Thin borders and small gaps between button groups.
 - Light monochrome icons.
 - Blue active state for toggled controls.
-- Tooltips on hover.
+- Short tooltips appear after a 1-second hover, including on icon-only buttons.
 - Clear disabled appearance for unavailable actions.
 
 Zoom controls must support the editor's zoom-in, zoom-out, cursor-centered zoom, and fit-canvas behavior. Canvas panning should remain available through the configured mouse and keyboard shortcuts without requiring a permanent toolbar button.
@@ -253,16 +253,13 @@ Grid overlays must remain separate from sprite pixels and must not appear in nor
 - Do not force the canvas to fill the entire viewport if doing so would distort its aspect ratio.
 - Center the canvas when practical, while preserving the user's pan position during ordinary panel changes.
 
-## 9. Right sidebar
+## 9. Right-side panels
 
-The right sidebar contains two vertically stacked panels:
-
-1. Preview.
-2. Layers.
+Preview remains on the right. Layers is a separate dockable panel immediately to its left by default, so both panels are visible side by side. Each can still be moved or floated separately. The Layers panel should use the available height for its layer list.
 
 ### 9.1 Preview panel
 
-Place Preview at the top of the right sidebar.
+Keep Preview in the rightmost dock by default.
 
 Include:
 - Section title.
@@ -276,7 +273,7 @@ For animated sprites, the preview may play the animation when playback is enable
 
 ### 9.2 Layers panel
 
-Place Layers directly below Preview.
+Place Layers immediately left of Preview by default, independently dockable.
 
 The top row contains layer actions:
 - Add layer.
@@ -422,7 +419,7 @@ Shortcuts should be configurable later. Avoid assigning the same shortcut to con
 - [x] Quick-access toolbar sits below the menu.
 - [x] Tools, Palette, and Color are stacked in the left sidebar.
 - [x] Large checkerboard canvas occupies the center.
-- [x] Preview sits above Layers in the right sidebar.
+- [x] Layers is independently docked immediately left of Preview.
 - [x] Animation timeline sits below the center and right workspace.
 - [x] Animation frame thumbnails are arranged horizontally and scroll when needed.
 - [x] Selected controls use the same blue accent.

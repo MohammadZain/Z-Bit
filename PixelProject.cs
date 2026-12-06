@@ -206,6 +206,7 @@ internal sealed class PixelProject : IDisposable
     public DateTime LastUpdated { get; private set; }
     public bool HasEdits { get; private set; }
     internal bool HasOffCanvasPixels => frames.Any(frame => frame.Layers.Any(layer => layer.OffCanvasTiles.Count != 0));
+    internal long Revision => revision;
     public bool CanUndo => undo.Count > 0;
     public bool CanRedo => redo.Count > 0;
     public bool IsDirty => revision != savedRevision || hasRecoveredChanges;
@@ -213,6 +214,7 @@ internal sealed class PixelProject : IDisposable
     internal bool HasActiveStroke => currentStroke is not null;
 
     public event EventHandler? Changed;
+    internal event EventHandler? EditCommitted;
 
     public void BeginStroke(Color color)
     {
@@ -229,7 +231,7 @@ internal sealed class PixelProject : IDisposable
     public void DrawLine(Point start, Point end)
         => DrawLine(start, end, 1);
 
-    public void DrawLine(Point start, Point end, int brushSize)
+    public void DrawLine(Point start, Point end, int brushSize, Rectangle? clipRegion = null, Bitmap? clipMask = null)
     {
         if (currentStroke is null)
         {
@@ -237,28 +239,56 @@ internal sealed class PixelProject : IDisposable
         }
         if (brushSize is < 1 or > MaximumBrushSize)
             throw new ArgumentOutOfRangeException(nameof(brushSize));
+        if (clipMask is not null &&
+            (clipRegion is not Rectangle region || clipMask.Width != region.Width || clipMask.Height != region.Height))
+            throw new ArgumentException("The clipping mask must match the clipped region.", nameof(clipMask));
 
         bool changed = false;
-        foreach (Point point in LinePixels(start, end))
+        BitmapData? clipMaskData = null;
+        try
         {
-            int brushLeft = point.X - brushSize / 2;
-            int brushTop = point.Y - brushSize / 2;
-            for (int brushY = 0; brushY < brushSize; brushY++)
+            if (clipMask is not null)
+                clipMaskData = clipMask.LockBits(new Rectangle(0, 0, clipMask.Width, clipMask.Height),
+                    ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+
+            foreach (Point point in LinePixels(start, end))
             {
-                int y = brushTop + brushY;
-                if (y < 0 || y >= Height) continue;
-                for (int brushX = 0; brushX < brushSize; brushX++)
+                int brushLeft = point.X - brushSize / 2;
+                int brushTop = point.Y - brushSize / 2;
+                for (int brushY = 0; brushY < brushSize; brushY++)
                 {
-                    int x = brushLeft + brushX;
-                    if (x < 0 || x >= Width) continue;
-                    int previous = Image.GetPixel(x, y).ToArgb();
-                    if (previous == strokeColor) continue;
-                    var pixel = new Point(x, y);
-                    currentStroke.TryAdd(pixel, previous);
-                    Image.SetPixel(x, y, Color.FromArgb(strokeColor));
-                    changed = true;
+                    int y = brushTop + brushY;
+                    if (y < 0 || y >= Height) continue;
+                    for (int brushX = 0; brushX < brushSize; brushX++)
+                    {
+                        int x = brushLeft + brushX;
+                        if (x < 0 || x >= Width) continue;
+                        if (clipRegion is Rectangle clippedRegion && !clippedRegion.Contains(x, y))
+                            continue;
+                        if (clipMaskData is not null)
+                        {
+                            Rectangle maskRegion = clipRegion!.Value;
+                            int maskX = x - maskRegion.X;
+                            int maskY = y - maskRegion.Y;
+                            int maskArgb = Marshal.ReadInt32(IntPtr.Add(clipMaskData.Scan0,
+                                maskY * clipMaskData.Stride + maskX * sizeof(int)));
+                            if ((maskArgb >> 24) == 0) continue;
+                        }
+
+                        int previous = Image.GetPixel(x, y).ToArgb();
+                        if (previous == strokeColor) continue;
+                        var pixel = new Point(x, y);
+                        currentStroke.TryAdd(pixel, previous);
+                        Image.SetPixel(x, y, Color.FromArgb(strokeColor));
+                        changed = true;
+                    }
                 }
             }
+        }
+        finally
+        {
+            if (clipMaskData is not null)
+                clipMask!.UnlockBits(clipMaskData);
         }
 
         if (changed)
@@ -1545,7 +1575,7 @@ internal sealed class PixelProject : IDisposable
         PixelLayer bottom = layers[index - 1];
         if (!top.Visible || !bottom.Visible || top.Locked || bottom.Locked)
             throw new InvalidOperationException("Both layers must be visible and unlocked to merge.");
-        Dictionary<Point, int[]> mergedTiles = MergeOffCanvasTiles(bottom, top);
+        Dictionary<Point, int[]> mergedTiles = MergeOffCanvasTiles([bottom, top]);
         var merged = new PixelLayer(bottom.Name, Composite([bottom, top], Width, Height))
         {
             OffCanvasTiles = mergedTiles
@@ -1568,17 +1598,61 @@ internal sealed class PixelProject : IDisposable
         }, top, bottom, merged);
     }
 
-    private static Dictionary<Point, int[]> MergeOffCanvasTiles(PixelLayer bottom, PixelLayer top)
+    public void MergeLayers(IEnumerable<PixelLayer> selectedLayers)
     {
+        ArgumentNullException.ThrowIfNull(selectedLayers);
+        EnsureNoStroke();
+
+        PixelLayer[] requested = selectedLayers.Distinct().ToArray();
+        if (requested.Length < 2)
+            throw new InvalidOperationException("Select at least two layers to merge.");
+        if (requested.Any(layer => !layers.Contains(layer)))
+            throw new ArgumentException("All selected layers must belong to this frame.", nameof(selectedLayers));
+        if (requested.Any(layer => !layer.Visible || layer.Locked))
+            throw new InvalidOperationException("All selected layers must be visible and unlocked to merge.");
+
+        PixelLayer[] ordered = requested.OrderBy(layer => layers.IndexOf(layer)).ToArray();
+        int[] indexes = ordered.Select(layer => layers.IndexOf(layer)).ToArray();
+        int insertionIndex = indexes[0];
+        PixelLayer previousActiveLayer = activeLayer;
+        var merged = new PixelLayer(ordered[0].Name, Composite(ordered, Width, Height))
+        {
+            OffCanvasTiles = MergeOffCanvasTiles(ordered)
+        };
+        ownedLayers.Add(merged);
+
+        ChangeLayer(forward =>
+        {
+            if (forward)
+            {
+                foreach (PixelLayer layer in ordered.Reverse())
+                    layers.Remove(layer);
+                layers.Insert(insertionIndex, merged);
+                activeLayer = merged;
+            }
+            else
+            {
+                layers.Remove(merged);
+                for (int index = 0; index < ordered.Length; index++)
+                    layers.Insert(indexes[index], ordered[index]);
+                activeLayer = previousActiveLayer;
+            }
+        }, ordered.Append(merged).ToArray());
+    }
+
+    private static Dictionary<Point, int[]> MergeOffCanvasTiles(IEnumerable<PixelLayer> sourceLayers)
+    {
+        PixelLayer[] sources = sourceLayers.ToArray();
         var result = new Dictionary<Point, int[]>();
-        foreach (Point key in bottom.OffCanvasTiles.Keys.Union(top.OffCanvasTiles.Keys))
+        foreach (Point key in sources.SelectMany(layer => layer.OffCanvasTiles.Keys).Distinct())
         {
             using var output = new Bitmap(PixelLayer.TileSize, PixelLayer.TileSize, PixelFormat.Format32bppArgb);
             using (var graphics = Graphics.FromImage(output))
             {
-                foreach (PixelLayer source in new[] { bottom, top })
+                foreach (PixelLayer source in sources)
                 {
-                    if (source.Opacity == 0 || !source.OffCanvasTiles.TryGetValue(key, out int[]? pixels))
+                    if (!source.Visible || source.Opacity == 0 ||
+                        !source.OffCanvasTiles.TryGetValue(key, out int[]? pixels))
                         continue;
                     using Bitmap image = PixelLayer.CreateTileBitmap(pixels);
                     var tile = new PixelLayer(source.Name, image) { Opacity = source.Opacity };
@@ -1665,10 +1739,15 @@ internal sealed class PixelProject : IDisposable
 
     private void DiscardRedo()
     {
-        if (redo.Count == 0) return;
-        redo.Clear();
-        PruneOwnedLayers();
+        if (redo.Count != 0)
+        {
+            redo.Clear();
+            PruneOwnedLayers();
+        }
+        EditCommitted?.Invoke(this, EventArgs.Empty);
     }
+
+    internal void DiscardRedoForExternalEdit() => DiscardRedo();
 
     private void EnsureNoStroke()
     {

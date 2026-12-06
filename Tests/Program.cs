@@ -482,6 +482,44 @@ using (var project = new PixelProject("Off-canvas merge", 2, 1))
         "Merging layers did not preserve their off-canvas compositing.");
 }
 
+using (var project = new PixelProject("Merge selected layers", 4, 1))
+{
+    PixelLayer bottom = project.ActiveLayer;
+    bottom.Image.SetPixel(0, 0, Color.Red);
+    project.AddLayer();
+    PixelLayer middle = project.ActiveLayer;
+    middle.Image.SetPixel(1, 0, Color.Blue);
+    project.AddLayer();
+    PixelLayer selectedMiddle = project.ActiveLayer;
+    selectedMiddle.Image.SetPixel(2, 0, Color.Yellow);
+    project.AddLayer();
+    PixelLayer top = project.ActiveLayer;
+    top.Image.SetPixel(3, 0, Color.Green);
+
+    project.MergeLayers([top, selectedMiddle, bottom]);
+    Check(project.Layers.Count == 2 && project.Layers[0].Name == bottom.Name &&
+        project.Layers[1] == middle && project.ActiveLayer == project.Layers[0] &&
+        project.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+        project.ActiveLayer.Image.GetPixel(2, 0).ToArgb() == Color.Yellow.ToArgb() &&
+        project.ActiveLayer.Image.GetPixel(3, 0).ToArgb() == Color.Green.ToArgb(),
+        "Merging non-contiguous selected layers did not keep one merged layer at the bottommost selected position.");
+    using (Bitmap mergedComposite = project.CreateComposite())
+        Check(mergedComposite.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            mergedComposite.GetPixel(1, 0).ToArgb() == Color.Blue.ToArgb() &&
+            mergedComposite.GetPixel(2, 0).ToArgb() == Color.Yellow.ToArgb() &&
+            mergedComposite.GetPixel(3, 0).ToArgb() == Color.Green.ToArgb(),
+            "Merging selected layers changed the composite with intervening unselected layers.");
+
+    project.Undo();
+    Check(project.Layers.SequenceEqual([bottom, middle, selectedMiddle, top]) &&
+        project.ActiveLayer == top,
+        "Undo did not restore the original selected layers and order.");
+    project.Redo();
+    Check(project.Layers.Count == 2 && project.Layers[1] == middle &&
+        project.ActiveLayer == project.Layers[0],
+        "Redo did not reapply the selected-layer merge.");
+}
+
 using (var project = new PixelProject("Off-canvas frames", 2, 1))
 {
     project.Image.SetPixel(1, 0, Color.Green);
@@ -552,10 +590,11 @@ try
             "Saving prevented off-canvas pixels from being moved back during the session.");
     }
 
-    var expectedWorkspace = new WorkspacePreferences(1,
+    var expectedWorkspace = new WorkspacePreferences(2,
     [
         new WorkspacePanelPreference("tools", WorkspaceDockLocation.Left, true, Rectangle.Empty),
-        new WorkspacePanelPreference("layers", WorkspaceDockLocation.Floating, true, new Rectangle(80, 90, 360, 420)),
+        new WorkspacePanelPreference("layers", WorkspaceDockLocation.LeftOfPreview, true, Rectangle.Empty),
+        new WorkspacePanelPreference("preview", WorkspaceDockLocation.Right, true, Rectangle.Empty),
         new WorkspacePanelPreference("timeline", WorkspaceDockLocation.Bottom, false, Rectangle.Empty)
     ], new WindowPreference(new Rectangle(100, 120, 900, 600), true));
     var workspaceStore = new WorkspacePreferencesStore(workspacePath);
@@ -571,6 +610,7 @@ try
         shortcutDefaults.GetBinding("tool.eraser")?.Key == Keys.E &&
         shortcutDefaults.GetBinding("tool.fill")?.Key == Keys.G &&
         shortcutDefaults.GetBinding("tool.zoom")?.Key == Keys.Z &&
+        shortcutDefaults.GetBinding("tool.selection")?.Key == Keys.Q &&
         shortcutDefaults.GetBinding("tool.move")?.Key == Keys.V &&
         shortcutDefaults.GetBinding("color.swap")?.Key == Keys.X &&
         shortcutDefaults.GetBinding("tool.brushSizeDecrease")?.Key == Keys.OemOpenBrackets &&
@@ -679,10 +719,11 @@ try
     }
     using (var owner = new Form())
     {
-        var unattachedWorkspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+        var unattachedWorkspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        unattachedWorkspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         unattachedWorkspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         unattachedWorkspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 180));
         owner.Show();
@@ -747,10 +788,11 @@ try
         owner.Controls.Remove(unattachedWorkspace);
         unattachedWorkspace.Dispose();
 
-        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 240));
         owner.Controls.Add(workspace);
@@ -758,25 +800,41 @@ try
         var definitions = new[]
         {
             new WorkspacePanelDefinition("tools", "Tools", new Panel(), WorkspaceDockLocation.Left),
-            new WorkspacePanelDefinition("layers", "Preview", new Panel(), WorkspaceDockLocation.Right),
+            new WorkspacePanelDefinition("layers", "Layers", new Panel(), WorkspaceDockLocation.LeftOfPreview),
+            new WorkspacePanelDefinition("preview", "Preview", new Panel(), WorkspaceDockLocation.Right),
             new WorkspacePanelDefinition("timeline", "Animation", new Panel(), WorkspaceDockLocation.Bottom)
         };
-        using var dockManager = new WorkspaceDockManager(owner, workspace, definitions, null, (_, _) => { });
+        var savedSideBySideWorkspace = new WorkspacePreferences(1,
+        [
+            new WorkspacePanelPreference("tools", WorkspaceDockLocation.Left, true, Rectangle.Empty),
+            new WorkspacePanelPreference("layers", WorkspaceDockLocation.Right, true, Rectangle.Empty),
+            new WorkspacePanelPreference("preview", WorkspaceDockLocation.Right, true, Rectangle.Empty),
+            new WorkspacePanelPreference("timeline", WorkspaceDockLocation.Bottom, true, Rectangle.Empty)
+        ]);
+        using var dockManager = new WorkspaceDockManager(owner, workspace, definitions,
+            savedSideBySideWorkspace, (_, _) => { });
         Check(workspace.ColumnStyles[0].Width == 230 && workspace.ColumnStyles[2].Width == 250 &&
+            workspace.ColumnStyles[3].Width == 200 &&
             workspace.RowStyles[1].Height == Math.Clamp(workspace.ClientSize.Height / 2, 192, 225) &&
             workspace.GetRowSpan(workspace.GetControlFromPosition(0, 0)!) == 2 &&
-            workspace.GetColumnSpan(workspace.GetControlFromPosition(1, 1)!) == 2,
+            workspace.GetColumnSpan(workspace.GetControlFromPosition(1, 1)!) == 3,
             "The default workspace layout does not match the reference proportions.");
+        var initialDockPreferences = dockManager.GetPreferences().ToDictionary(preference => preference.Id);
+        Check(initialDockPreferences["layers"].Location == WorkspaceDockLocation.LeftOfPreview &&
+            initialDockPreferences["preview"].Location == WorkspaceDockLocation.Right,
+            "The previous Preview-and-Layers tab layout was not upgraded to side-by-side panels.");
         dockManager.ApplyPreferences(dockManager.GetPreferences().Select(preference => preference.Id switch
         {
             "tools" => preference with { Location = WorkspaceDockLocation.Right },
             "layers" => preference with { Location = WorkspaceDockLocation.Left },
+            "preview" => preference with { Location = WorkspaceDockLocation.Right },
             "timeline" => preference with { Visible = false },
             _ => preference
         }).ToList());
         var dockedPreferences = dockManager.GetPreferences().ToDictionary(preference => preference.Id);
         Check(dockedPreferences["tools"].Location == WorkspaceDockLocation.Right &&
             dockedPreferences["layers"].Location == WorkspaceDockLocation.Left &&
+            dockedPreferences["preview"].Location == WorkspaceDockLocation.Right &&
             !dockedPreferences["timeline"].Visible,
             "Workspace preferences did not move or hide docked panels.");
         dockManager.DragFinished("tools", WorkspaceDockLocation.Right, DragDropEffects.None);
@@ -973,6 +1031,7 @@ try
         }
         CheckToolShortcut(Keys.G, "IsFill");
         CheckToolShortcut(Keys.Z, "IsZoom");
+        CheckToolShortcut(Keys.Q, "IsSelect");
         CheckToolShortcut(Keys.V, "IsMove");
         CheckToolShortcut(Keys.E, "IsEraser");
         CheckToolShortcut(Keys.B, "IsPencil");
@@ -1127,11 +1186,11 @@ try
         Check(selectionNudgeRight.SuppressKeyPress &&
             canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle nudgedSelection &&
             nudgedSelection == new Rectangle(2, selectionRow, 3, 3) &&
-            moveProject.Image.GetPixel(1, selectionRow).A == 0 &&
-            moveProject.Image.GetPixel(2, selectionRow).ToArgb() == Color.Red.ToArgb() &&
-            moveProject.Image.GetPixel(3, selectionRow + 1).ToArgb() == Color.Green.ToArgb() &&
-            moveProject.Image.GetPixel(4, selectionRow + 2).ToArgb() == Color.Blue.ToArgb(),
-            "The Move tool did not nudge selected pixels and their selection one pixel.");
+            moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb() &&
+            moveProject.Image.GetPixel(2, selectionRow).A == 0 &&
+            moveProject.Image.GetPixel(2, selectionRow + 1).ToArgb() == Color.Green.ToArgb() &&
+            moveProject.Image.GetPixel(3, selectionRow + 2).ToArgb() == Color.Blue.ToArgb(),
+            "Nudging a floating selection changed layer pixels before placement.");
         canvas.Focus();
         formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Left)]);
         Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle restoredSelection &&
@@ -1144,14 +1203,14 @@ try
         formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Down)]);
         Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle downSelection &&
             downSelection == new Rectangle(1, selectionRow + 1, 3, 3) &&
-            moveProject.Image.GetPixel(1, selectionRow + 1).ToArgb() == Color.Red.ToArgb(),
-            "The Down arrow did not nudge selected pixels one pixel down.");
+        moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb(),
+        "The Down arrow changed layer pixels before the floating selection was placed.");
         canvas.Focus();
         formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Up)]);
         Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle upSelection &&
             upSelection == selected &&
             moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb(),
-            "The Up arrow did not restore selected pixels one pixel up.");
+        "The Up arrow did not restore the floating selection without changing layer pixels.");
 
         Point outsidePoint = ScreenPointForPixel(0, selectionRow + 1);
         mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, selectionInterior.X, selectionInterior.Y, 0)]);
@@ -1175,9 +1234,9 @@ try
             "The moving selection preview kept drawing its source pixels or failed to update at the destination.");
         mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, outsidePoint.X, outsidePoint.Y, 0)]);
         selected = (Rectangle)canvasType.GetProperty("Selection", flags)!.GetValue(canvas)!;
-        Check(selected == new Rectangle(-1, selectionRow, 3, 3) && moveProject.HasOffCanvasPixels &&
-            moveProject.Image.GetPixel(0, selectionRow + 1).ToArgb() == Color.Green.ToArgb(),
-            "The rectangular selection could not move beyond the canvas edge.");
+        Check(selected == new Rectangle(-1, selectionRow, 3, 3) && !moveProject.HasOffCanvasPixels &&
+            moveProject.Image.GetPixel(2, selectionRow + 1).ToArgb() == Color.Green.ToArgb(),
+            "The floating selection modified layer pixels before it was placed.");
 
         Point offCanvasPixel = ScreenPointForPixel(-1, selectionRow + 1);
         Point returnPoint = ScreenPointForPixel(2, selectionRow + 1);
@@ -1185,16 +1244,19 @@ try
         mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, returnPoint.X, returnPoint.Y, 0)]);
         mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, returnPoint.X, returnPoint.Y, 0)]);
         Check(!moveProject.HasOffCanvasPixels &&
-            moveProject.Image.GetPixel(2, selectionRow).ToArgb() == Color.Red.ToArgb() &&
-            moveProject.Image.GetPixel(3, selectionRow + 1).ToArgb() == Color.Green.ToArgb() &&
-            moveProject.Image.GetPixel(4, selectionRow + 2).ToArgb() == Color.Blue.ToArgb(),
-            "The rectangular selection could not be moved back onto the canvas.");
+            moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb() &&
+            moveProject.Image.GetPixel(2, selectionRow + 1).ToArgb() == Color.Green.ToArgb() &&
+            moveProject.Image.GetPixel(3, selectionRow + 2).ToArgb() == Color.Blue.ToArgb(),
+            "Moving a floating selection changed source pixels before it was placed.");
 
         Point firstPixel = ScreenPointForPixel(2, selectionRow + 1);
         Point deselectOutsidePoint = ScreenPointForPixel(-1, selectionRow + 1);
         mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, firstPixel.X, firstPixel.Y, 0)]);
         mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, deselectOutsidePoint.X, deselectOutsidePoint.Y, 0)]);
         mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, deselectOutsidePoint.X, deselectOutsidePoint.Y, 0)]);
+        Check(!moveProject.HasOffCanvasPixels &&
+            moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb(),
+            "Moving selected pixels modified the layer before deselection.");
         canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
         using Bitmap retainedPixels = moveProject.CopyRegionForMove(new Rectangle(-1, selectionRow, 3, 3));
         Check(moveProject.HasOffCanvasPixels &&
@@ -1216,11 +1278,18 @@ try
         Check(selected.X > 0 && selected.Right == moveProject.Width,
             "Dragging a rectangular selection outside the canvas did not extend it to the edge.");
         canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+        moveProject.ActiveLayer.Image.SetPixel(7, 0, Color.Blue);
+        int layerCountBeforeDelete = moveProject.Layers.Count;
         canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(5, 0, 1, 1)]);
+        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
+        canvasType.GetProperty("IsSelect", flags)!.SetValue(canvas, false);
         var deleteKey = new KeyEventArgs(Keys.Delete);
         typeof(Form1).GetMethod("OnKeyDown", flags)!.Invoke(moveForm, [deleteKey]);
-        Check(moveProject.Image.GetPixel(5, 0).A == 0 && deleteKey.SuppressKeyPress,
-            "Pressing Delete did not clear the selected pixels.");
+        Check(moveProject.Layers.Count == layerCountBeforeDelete &&
+            moveProject.ActiveLayer.Image.GetPixel(5, 0).A == 0 &&
+            moveProject.ActiveLayer.Image.GetPixel(7, 0).ToArgb() == Color.Blue.ToArgb() &&
+            deleteKey.SuppressKeyPress,
+            "Pressing Delete with the Move tool deleted a layer instead of only the selected pixels.");
         Control toolbarButton = ControlsWithin(moveForm).Single(control => control.AccessibleName == "New project");
         var toolbar = (ScrollableControl)toolbarButton.Parent!;
         var newCanvasButton = (Button)toolbarButton;
@@ -1241,6 +1310,12 @@ try
             "The Open Project icon artwork was stretched instead of preserving its source aspect ratio.");
         var saveProjectButton = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Save project");
+        var toolTips = (ToolTip)typeof(Form1).GetField("toolTip", flags)!.GetValue(moveForm)!;
+        var pencilTool = (Button)ControlsWithin(moveForm).Single(control => control.AccessibleName == "Pencil");
+        Check(toolTips.InitialDelay == 1000 &&
+            toolTips.GetToolTip(newCanvasButton) == "Create project." &&
+            toolTips.GetToolTip(pencilTool) == "Draw pixels.",
+            "Icon-only buttons did not show their descriptions after the expected hover delay.");
         Check(saveProjectButton.Image is Bitmap saveIcon && saveIcon.Width == 24 && saveIcon.Height == 24 &&
             Enumerable.Range(0, saveIcon.Width).SelectMany(x =>
                 Enumerable.Range(0, saveIcon.Height).Select(y => saveIcon.GetPixel(x, y)))
@@ -1345,6 +1420,188 @@ try
             foregroundColorButton.BackColor == previousForeground &&
             backgroundColorButton.BackColor == previousBackground,
             "The X shortcut did not swap the foreground and background colors.");
+    }
+    using (var overlapMoveProject = new PixelProject("Floating selection overlap", 4, 1))
+    using (Form1 overlapMoveForm = CreateTestForm())
+    {
+        overlapMoveProject.Image.SetPixel(0, 0, Color.Red);
+        overlapMoveProject.Image.SetPixel(1, 0, Color.Blue);
+        overlapMoveProject.MarkSaved("floating-selection.zbit");
+        overlapMoveForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(overlapMoveForm, [overlapMoveProject]);
+        Application.DoEvents();
+
+        var canvasType = typeof(Form1).GetNestedType("EditorCanvas",
+            System.Reflection.BindingFlags.NonPublic)!;
+        var canvas = ControlsWithin(overlapMoveForm).Single(control => control.GetType() == canvasType);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var moveTool = (Button)ControlsWithin(overlapMoveForm).Single(control =>
+            control.AccessibleName == "Move");
+        moveTool.PerformClick();
+        canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(0, 0, 1, 1)]);
+        RectangleF bounds = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
+        float scale = bounds.Width / overlapMoveProject.Width;
+        Point PixelCenter(int x) => new(
+            (int)Math.Floor(bounds.Left + (x + 0.5f) * scale),
+            (int)Math.Floor(bounds.Top + 0.5f * scale));
+        Point sourcePoint = PixelCenter(0);
+        Point destinationPoint = PixelCenter(1);
+        var mouseDown = canvasType.GetMethod("OnMouseDown", flags)!;
+        var mouseMove = canvasType.GetMethod("OnMouseMove", flags)!;
+        var mouseUp = canvasType.GetMethod("OnMouseUp", flags)!;
+        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, sourcePoint.X, sourcePoint.Y, 0)]);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, destinationPoint.X, destinationPoint.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, destinationPoint.X, destinationPoint.Y, 0)]);
+        Check(overlapMoveProject.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            overlapMoveProject.Image.GetPixel(1, 0).ToArgb() == Color.Blue.ToArgb() &&
+            !overlapMoveProject.IsDirty,
+            "Moving a floating selection overwrote destination pixels before deselection.");
+
+        canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+        Check(overlapMoveProject.Image.GetPixel(0, 0).A == 0 &&
+            overlapMoveProject.Image.GetPixel(1, 0).ToArgb() == Color.Red.ToArgb() &&
+            overlapMoveProject.IsDirty,
+            "Deselecting did not commit the floating selection over destination pixels.");
+    }
+
+    using (var selectionUndoProject = new PixelProject("Undo with selection", 8, 8))
+    using (Form1 selectionUndoForm = CreateTestForm())
+    {
+        selectionUndoForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(selectionUndoForm, [selectionUndoProject]);
+        Application.DoEvents();
+        var selectTool = (Button)ControlsWithin(selectionUndoForm).Single(control =>
+            control.AccessibleName == "Selection");
+        selectTool.PerformClick();
+        var pencilTool = (Button)ControlsWithin(selectionUndoForm).Single(control =>
+            control.AccessibleName == "Pencil");
+        var canvasType = typeof(Form1).GetNestedType("EditorCanvas",
+            System.Reflection.BindingFlags.NonPublic)!;
+        var canvas = ControlsWithin(selectionUndoForm).Single(control => control.GetType() == canvasType);
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var selectedArea = new Rectangle(2, 2, 2, 2);
+        canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [selectedArea]);
+        pencilTool.PerformClick();
+        RectangleF canvasBounds = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
+        Point CanvasPoint(int x, int y) => new(
+            (int)Math.Floor(canvasBounds.Left + (x + 0.5f) * canvasBounds.Width / selectionUndoProject.Width),
+            (int)Math.Floor(canvasBounds.Top + (y + 0.5f) * canvasBounds.Height / selectionUndoProject.Height));
+        Point strokeStart = CanvasPoint(1, 3);
+        Point strokeEnd = CanvasPoint(4, 3);
+        var mouseDown = canvasType.GetMethod("OnMouseDown", flags)!;
+        var mouseMove = canvasType.GetMethod("OnMouseMove", flags)!;
+        var mouseUp = canvasType.GetMethod("OnMouseUp", flags)!;
+        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, strokeStart.X, strokeStart.Y, 0)]);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, strokeEnd.X, strokeEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, strokeEnd.X, strokeEnd.Y, 0)]);
+        Check(selectionUndoProject.Image.GetPixel(1, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(2, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(3, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(4, 3).A == 0 &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle drawnSelection &&
+            drawnSelection == selectedArea,
+            "Pencil strokes were not clipped to the selected area.");
+        var undoButton = (Button)ControlsWithin(selectionUndoForm).Single(control =>
+            control.AccessibleName == "Undo");
+        undoButton.PerformClick();
+        Check(selectionUndoProject.Image.GetPixel(1, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(2, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(3, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(4, 3).A == 0 &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle currentSelection &&
+            currentSelection == selectedArea,
+            "Undo did not reverse only the pencil stroke while preserving the selection.");
+        var redoButton = (Button)ControlsWithin(selectionUndoForm).Single(control =>
+            control.AccessibleName == "Redo");
+        redoButton.PerformClick();
+        Check(selectionUndoProject.Image.GetPixel(2, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(3, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(1, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(4, 3).A == 0 &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle redoneSelection &&
+            redoneSelection == selectedArea,
+            "Redo did not restore the clipped pencil stroke while preserving the selection.");
+        undoButton.PerformClick();
+        selectionUndoProject.MarkSaved("selection-history.zbit");
+        selectTool.PerformClick();
+        var beginSelection = canvasType.GetMethod("BeginSelection", flags)!;
+        beginSelection.Invoke(canvas, [new Point(4, 3), Keys.Shift]);
+        Point addedAreaEnd = CanvasPoint(5, 4);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, addedAreaEnd.X, addedAreaEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, addedAreaEnd.X, addedAreaEnd.Y, 0)]);
+        var combinedArea = new Rectangle(2, 2, 4, 3);
+        var combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle unionSelection &&
+            unionSelection == combinedArea && combinedMask.GetPixel(0, 0).A > 0 &&
+            combinedMask.GetPixel(3, 2).A > 0 && combinedMask.GetPixel(2, 0).A == 0,
+            "Shift-select did not add the new area to the existing selection.");
+        undoButton.PerformClick();
+        Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle undoneUnion &&
+            undoneUnion == selectedArea &&
+            canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas) is null,
+            "Undo did not restore the selection from before Shift-add.");
+        redoButton.PerformClick();
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle redoneUnion &&
+            redoneUnion == combinedArea && combinedMask.GetPixel(3, 2).A > 0 &&
+            !selectionUndoProject.IsDirty,
+            "Redo did not restore Shift-add without marking the project dirty.");
+        beginSelection.Invoke(canvas, [new Point(3, 3), Keys.Alt]);
+        Point subtractedAreaEnd = CanvasPoint(4, 3);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, subtractedAreaEnd.X, subtractedAreaEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, subtractedAreaEnd.X, subtractedAreaEnd.Y, 0)]);
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle subtractionSelection &&
+            subtractionSelection == combinedArea && combinedMask.GetPixel(1, 1).A == 0 &&
+            combinedMask.GetPixel(2, 1).A == 0 && combinedMask.GetPixel(3, 2).A > 0,
+            "Alt-select did not subtract the new area from the existing selection.");
+        undoButton.PerformClick();
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(combinedMask.GetPixel(1, 1).A > 0 && combinedMask.GetPixel(2, 1).A > 0 &&
+            !selectionUndoProject.IsDirty,
+            "Undo did not restore the area removed by Alt-subtract.");
+        redoButton.PerformClick();
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(combinedMask.GetPixel(1, 1).A == 0 && combinedMask.GetPixel(2, 1).A == 0,
+            "Redo did not reapply Alt-subtract.");
+        pencilTool.PerformClick();
+        strokeStart = CanvasPoint(1, 3);
+        strokeEnd = CanvasPoint(6, 3);
+        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, strokeStart.X, strokeStart.Y, 0)]);
+        mouseMove.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 0, strokeEnd.X, strokeEnd.Y, 0)]);
+        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, strokeEnd.X, strokeEnd.Y, 0)]);
+        Check(selectionUndoProject.Image.GetPixel(1, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(2, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(3, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(4, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(5, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(6, 3).A == 0,
+            "Pencil drawing did not respect the added and subtracted selection areas.");
+        undoButton.PerformClick();
+        Check(selectionUndoProject.Image.GetPixel(2, 3).A == 0 &&
+            selectionUndoProject.Image.GetPixel(5, 3).A == 0 &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle selectionAfterUndo &&
+            selectionAfterUndo == combinedArea &&
+            ((Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!).GetPixel(1, 1).A == 0,
+            "Undo did not reverse the clipped stroke while preserving the combined selection.");
+        undoButton.PerformClick();
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(combinedMask.GetPixel(1, 1).A > 0 &&
+            selectionUndoProject.Image.GetPixel(2, 3).A == 0,
+            "Undo after a drawing did not reach the earlier Alt-subtract selection change.");
+        redoButton.PerformClick();
+        combinedMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
+        Check(combinedMask.GetPixel(1, 1).A == 0 &&
+            selectionUndoProject.Image.GetPixel(2, 3).A == 0,
+            "Redo did not restore the Alt-subtract before redoing the drawing.");
+        redoButton.PerformClick();
+        Check(selectionUndoProject.Image.GetPixel(2, 3).A > 0 &&
+            selectionUndoProject.Image.GetPixel(5, 3).A > 0,
+            "Redo did not restore the pixel stroke after redoing the selection change.");
     }
     using (var altMoveProject = new PixelProject("Alt-drag duplicate", 8, 8))
     using (Form1 altMoveForm = CreateTestForm())
@@ -1508,6 +1765,22 @@ try
             paletteSelector.SelectedItem?.ToString() == "Accent" &&
             paletteSetStore.Load()?.ActivePaletteName == "Accent",
             "The suggested palette name or custom palette persistence was incorrect.");
+        var deletePaletteButton = (Button)ControlsWithin(paletteForm).Single(control =>
+            control.AccessibleName == "Delete palette");
+        Bitmap deletePaletteIcon = deletePaletteButton.Image as Bitmap
+            ?? throw new Exception("The custom palette Delete icon was not a bitmap.");
+        Rectangle deletePaletteArtwork = OpaqueBounds(deletePaletteIcon);
+        Check(deletePaletteButton.Enabled && deletePaletteButton.Size == new Size(25, 25) &&
+            deletePaletteButton.Text == "" && deletePaletteButton.ImageAlign == ContentAlignment.MiddleCenter &&
+            deletePaletteIcon.Width == deletePaletteIcon.Height &&
+            Math.Abs((deletePaletteArtwork.Left + deletePaletteArtwork.Right - 1) / 2d -
+                (deletePaletteIcon.Width - 1) / 2d) <= 0.5 &&
+            Math.Abs((deletePaletteArtwork.Top + deletePaletteArtwork.Bottom - 1) / 2d -
+                (deletePaletteIcon.Height - 1) / 2d) <= 0.5 &&
+            Enumerable.Range(0, deletePaletteIcon.Width).SelectMany(x =>
+                Enumerable.Range(0, deletePaletteIcon.Height).Select(y => deletePaletteIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
+            "The custom palette Delete button does not show a centered, square white trash icon.");
 
         Color accentColor = Color.FromArgb(255, 18, 220, 95);
         ((ColorPickerControl)ControlsWithin(paletteForm).Single(control =>
@@ -1525,8 +1798,6 @@ try
                 control.AccessibleName == $"Palette color {ColorHex.Format(accentColor)}"),
             "Removing a custom swatch did not update and persist the active palette.");
 
-        var deletePaletteButton = (Button)ControlsWithin(paletteForm).Single(control =>
-            control.AccessibleName == "Delete palette");
         using (var confirmationTimer = new System.Windows.Forms.Timer { Interval = 25 })
         {
             confirmationTimer.Tick += (_, _) =>
@@ -1716,14 +1987,34 @@ try
         Application.DoEvents();
         Control[] controls = ControlsWithin(layerUiForm).ToArray();
         var previewPanel = (FlowLayoutPanel)controls.Single(control =>
-            control.AccessibleName == "Layers and preview panel");
+            control.AccessibleName == "Preview panel");
+        var layersPanel = (FlowLayoutPanel)controls.Single(control =>
+            control.AccessibleName == "Layers panel");
+        var workspaceLayout = controls.OfType<TableLayoutPanel>()
+            .Single(control => control.ColumnCount == 4 && control.RowCount == 2);
+        Control layersDock = workspaceLayout.GetControlFromPosition(2, 0)!;
+        Control previewDock = workspaceLayout.GetControlFromPosition(3, 0)!;
+        Check(layersPanel.Parent?.Parent?.Parent == layersDock &&
+            previewPanel.Parent?.Parent?.Parent == previewDock &&
+            workspaceLayout.GetColumnSpan(workspaceLayout.GetControlFromPosition(1, 1)!) == 3,
+            "The Layers panel is not docked immediately left of the Preview panel.");
         Control layerRows = controls.Single(control => control.AccessibleName == "Layers, top to bottom");
         var layerRowsViewport = (Panel)controls.Single(control => control.AccessibleName == "Layer rows viewport");
-        Check(!previewPanel.HorizontalScroll.Visible && !layerRowsViewport.HorizontalScroll.Visible,
-            "The Preview or layer list panel became horizontally scrollable.");
+        Check(previewPanel.Controls.Count == 1 && layersPanel.Controls.Contains(layerRowsViewport) &&
+            !previewPanel.HorizontalScroll.Visible && !layersPanel.HorizontalScroll.Visible &&
+            !layerRowsViewport.HorizontalScroll.Visible,
+            "The Preview and Layers panels were not split or became horizontally scrollable.");
+        Check(layerRows.Width >= 180 && layerRows.Right <= layersPanel.DisplayRectangle.Right,
+            "The layer holding area is too narrow or extends beyond the Layers panel.");
+        Control layersHeader = controls.OfType<Panel>().Single(panel =>
+            panel.Controls.OfType<Label>().Any(label => label.Text == "Layers"));
+        Check(layersHeader.Width == layerRows.Width && layersHeader.Right <= layersPanel.DisplayRectangle.Right,
+            "The Layers heading does not fit the Layers panel width.");
+        Check(layerRowsViewport.Height >= 80,
+            "The layer list did not retain a usable area in its separate panel.");
         var layerButtons = (FlowLayoutPanel)controls.Single(control =>
             control.Controls.OfType<Button>().Any(button => button.Text == "Merge down"));
-        Check(layerRowsViewport.Height <= 80 && layerButtons.Height <= 100,
+        Check(layerButtons.Height <= 100,
             "The layer list or action buttons reserve excessive blank vertical space.");
         var opacityLabel = controls.OfType<Label>().Single(label => label.Text == "Opacity: 100%");
         var opacitySlider = (TrackBar)controls.Single(control =>
@@ -1732,12 +2023,6 @@ try
             opacityLabel.Top - layerButtons.Bottom >= 12 &&
             opacitySlider.Top - opacityLabel.Bottom >= 4,
             "The layer list, action buttons, and opacity controls do not have enough vertical breathing room.");
-        Check(layerRows.Width >= 180 && layerRows.Right <= previewPanel.DisplayRectangle.Right,
-            "The layer holding area is too narrow or extends beyond the Preview panel.");
-        Control layersHeader = controls.OfType<Panel>().Single(panel =>
-            panel.Controls.OfType<Label>().Any(label => label.Text == "Layers"));
-        Check(layersHeader.Width == layerRows.Width && layersHeader.Right <= previewPanel.DisplayRectangle.Right,
-            "The Layers heading does not fit the Preview panel width.");
         var visibility = (Button)controls.Single(control => control.AccessibleName == $"Toggle visibility: {baseLayer.Name}");
         var locked = (CheckBox)controls.Single(control => control.AccessibleName == $"Toggle lock: {baseLayer.Name}");
         Control layerName = controls.Single(control => control.AccessibleName == $"Select layer: {baseLayer.Name}");
@@ -1800,12 +2085,65 @@ try
         Check(layerUiProject.Layers[0] == baseLayer,
             "Redo did not restore the downward-dragged layer order.");
     }
+    using (var mergeUiProject = new PixelProject("Merge selected layers UI", 4, 1))
+    using (Form1 mergeUiForm = CreateTestForm())
+    {
+        PixelLayer bottom = mergeUiProject.ActiveLayer;
+        bottom.Image.SetPixel(0, 0, Color.Red);
+        mergeUiProject.AddLayer();
+        PixelLayer middle = mergeUiProject.ActiveLayer;
+        middle.Image.SetPixel(1, 0, Color.Blue);
+        mergeUiProject.AddLayer();
+        PixelLayer selectedMiddle = mergeUiProject.ActiveLayer;
+        selectedMiddle.Image.SetPixel(2, 0, Color.Yellow);
+        mergeUiProject.AddLayer();
+        PixelLayer top = mergeUiProject.ActiveLayer;
+        top.Image.SetPixel(3, 0, Color.Green);
+
+        mergeUiForm.StartPosition = FormStartPosition.Manual;
+        mergeUiForm.Bounds = new Rectangle(100, 100, 900, 600);
+        mergeUiForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(mergeUiForm, [mergeUiProject]);
+        Application.DoEvents();
+
+        Control canvas = ControlsWithin(mergeUiForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        Type canvasType = canvas.GetType();
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
+        canvasType.GetMethod("AutoSelectLayerAt", flags)!.Invoke(canvas,
+            [new Point(0, 0), Keys.Control | Keys.Shift]);
+        canvasType.GetMethod("AutoSelectLayerAt", flags)!.Invoke(canvas,
+            [new Point(2, 0), Keys.Control | Keys.Shift]);
+        PixelLayer[] selectedLayers = (PixelLayer[])canvasType.GetProperty("SelectedLayers", flags)!
+            .GetValue(canvas)!;
+        Button mergeButton = ControlsWithin(mergeUiForm).OfType<Button>()
+            .Single(button => button.Text == "Merge");
+        Check(selectedLayers.Length == 3 && selectedLayers.Contains(bottom) &&
+            selectedLayers.Contains(selectedMiddle) && selectedLayers.Contains(top) &&
+            mergeButton.Enabled,
+            "The Merge button was not enabled for more than two non-contiguous selected layers.");
+        mergeButton.PerformClick();
+        Check(mergeUiProject.Layers.Count == 2 &&
+            mergeUiProject.Layers[0].Name == bottom.Name &&
+            mergeUiProject.Layers[1] == middle &&
+            mergeUiProject.ActiveLayer == mergeUiProject.Layers[0] &&
+            mergeUiProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            mergeUiProject.ActiveLayer.Image.GetPixel(2, 0).ToArgb() == Color.Yellow.ToArgb() &&
+            mergeUiProject.ActiveLayer.Image.GetPixel(3, 0).ToArgb() == Color.Green.ToArgb(),
+            "The Merge button did not combine selected layers while retaining the unselected layer.");
+    }
+
     using (var deleteProject = new PixelProject("Delete Layer Shortcut", 4, 4))
     using (Form1 deleteForm = CreateTestForm())
     {
         PixelLayer firstLayer = deleteProject.ActiveLayer;
         firstLayer.Image.SetPixel(0, 0, Color.Red);
         deleteProject.AddLayer();
+        PixelLayer topLayer = deleteProject.ActiveLayer;
+        topLayer.Image.SetPixel(0, 0, Color.Blue);
         deleteProject.RenameLayer("Top");
         deleteForm.StartPosition = FormStartPosition.Manual;
         deleteForm.Bounds = new Rectangle(100, 100, 900, 600);
@@ -1822,9 +2160,16 @@ try
         var deleteKeyDown = typeof(Form1).GetMethod("OnKeyDown", flags)!;
         var deleteKey = new KeyEventArgs(Keys.Delete);
         deleteKeyDown.Invoke(deleteForm, [deleteKey]);
-        Check(deleteKey.SuppressKeyPress && deleteProject.Layers.Count == 1 &&
-            deleteProject.ActiveLayer == firstLayer &&
-            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is null,
+        Check(deleteKey.SuppressKeyPress && deleteProject.Layers.Count == 2 &&
+            deleteProject.ActiveLayer == topLayer && topLayer.Image.GetPixel(0, 0).A == 0 &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle deletedArea &&
+            deletedArea == new Rectangle(0, 0, 1, 1),
+            "Delete with the Move tool did not remove only the selected pixels.");
+        canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+        var deleteLayerKey = new KeyEventArgs(Keys.Delete);
+        deleteKeyDown.Invoke(deleteForm, [deleteLayerKey]);
+        Check(deleteLayerKey.SuppressKeyPress && deleteProject.Layers.Count == 1 &&
+            deleteProject.ActiveLayer == firstLayer,
             "Delete with the Move tool did not remove the selected layer.");
         var deleteLastLayerKey = new KeyEventArgs(Keys.Delete);
         deleteKeyDown.Invoke(deleteForm, [deleteLastLayerKey]);
@@ -1870,9 +2215,13 @@ try
                 "The compact timeline hides its frames or cannot scroll its controls.");
             editor.Bounds = new Rectangle(100, 100, 700, 450);
             Application.DoEvents();
-            Control frameCard = frameStrip.Controls[0];
+            var frameCard = (Button)frameStrip.Controls[0];
             Check(toolbarButton.Bottom <= toolbar.ClientSize.Height && frameCard.Bottom <= frameStrip.ClientSize.Height,
                 "The minimum-size window clips the toolbar or animation frames.");
+            Check(frameCard.Image is Image frameThumbnail &&
+                frameThumbnail.Height + frameCard.Padding.Vertical + frameCard.FlatAppearance.BorderSize * 2 <=
+                frameCard.Height - 2,
+                "The frame thumbnail extends beyond its card's inner rectangle.");
             Check(frameCard.Text.Contains("100 ms") && frameStrip.HorizontalScroll.Visible,
                 "The compact frame cards hide their duration or cannot scroll.");
             editor.Bounds = new Rectangle(100, 100, 900, 600);
@@ -1934,19 +2283,154 @@ try
             "The animation thumbnail left a transparent border around the frame.");
         Check(ControlsWithin(durationForm).OfType<Label>().Any(label => label.Text == "Frame duration (ms)"),
             "The animation duration control is not identified as a per-frame setting.");
+        bool AreHorizontalMirrors(Bitmap image, Bitmap mirror)
+        {
+            if (image.Size != mirror.Size)
+                return false;
+            for (int y = 0; y < image.Height; y++)
+            {
+                for (int x = 0; x < image.Width; x++)
+                {
+                    if (mirror.GetPixel(x, y).A != image.GetPixel(image.Width - 1 - x, y).A)
+                        return false;
+                }
+            }
+            return true;
+        }
+        var earlierFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Move frame earlier");
+        var laterFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Move frame later");
+        Bitmap earlierFrameImage = earlierFrameButton.Image as Bitmap
+            ?? throw new Exception("The timeline Earlier frame icon was not a bitmap.");
+        Bitmap laterFrameImage = laterFrameButton.Image as Bitmap
+            ?? throw new Exception("The timeline Later frame icon was not a bitmap.");
+        Check(earlierFrameButton.Size == new Size(28, 28) && laterFrameButton.Size == new Size(28, 28) &&
+            earlierFrameButton.Text == "" && laterFrameButton.Text == "" &&
+            earlierFrameImage.Size == new Size(20, 20) && laterFrameImage.Size == earlierFrameImage.Size &&
+            AreHorizontalMirrors(earlierFrameImage, laterFrameImage),
+            "The Earlier/Later frame buttons do not use matching 20x20 mirrored icons on square buttons.");
+        laterFrameButton.PerformClick();
+        Check(durationProject.ActiveFrameIndex == 1 && durationProject.ActiveFrame != secondFrame,
+            "The Later frame button did not move the selected frame later.");
+        earlierFrameButton.PerformClick();
+        Check(durationProject.ActiveFrameIndex == 0 && durationProject.ActiveFrame != secondFrame,
+            "The Earlier frame button did not move the selected frame earlier.");
+        var previousFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Previous frame");
+        var nextFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Next frame");
+        var addFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Add frame");
+        Bitmap addFrameImage = addFrameButton.Image as Bitmap
+            ?? throw new Exception("The timeline Add frame icon was not a bitmap.");
+        var duplicateFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Duplicate frame");
+        var copyFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Copy frame contents");
+        var pasteFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Paste frame contents");
+        var deleteFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Delete frame");
+        var renameFrameButton = (Button)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Rename frame");
+        var transportControls = (ScrollableControl)ControlsWithin(durationForm).Single(control =>
+            control.AccessibleName == "Animation controls");
         var playbackButton = (Button)ControlsWithin(durationForm).Single(control =>
             control.AccessibleName == "Play animation");
+        var timelineIconButtons = new[] { addFrameButton, duplicateFrameButton, copyFrameButton,
+            pasteFrameButton, deleteFrameButton, renameFrameButton, earlierFrameButton, laterFrameButton,
+            previousFrameButton, playbackButton, nextFrameButton };
+        int MaxVisibleIconChannel(Image image)
+        {
+            var bitmap = (Bitmap)image;
+            int maximum = 0;
+            for (int y = 0; y < bitmap.Height; y++)
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    Color color = bitmap.GetPixel(x, y);
+                    if (color.A > 0)
+                        maximum = Math.Max(maximum, Math.Max(color.R, Math.Max(color.G, color.B)));
+                }
+            return maximum;
+        }
+        using Stream pasteIconStream = typeof(Form1).Assembly.GetManifestResourceStream(
+            "Zainypix.Assets.Toolbar.delete-frame.png")
+            ?? throw new Exception("The timeline Paste icon resource is missing.");
+        using Image originalPasteIcon = Image.FromStream(pasteIconStream);
+        Check(!pasteFrameButton.Enabled &&
+            MaxVisibleIconChannel(pasteFrameButton.Image!) < MaxVisibleIconChannel(originalPasteIcon),
+            "The unavailable Paste button icon was not dimmed.");
+        copyFrameButton.PerformClick();
+        Check(pasteFrameButton.Enabled &&
+            MaxVisibleIconChannel(pasteFrameButton.Image!) == MaxVisibleIconChannel(originalPasteIcon),
+            "Enabling the Paste button did not restore its normal icon.");
+        Check(timelineIconButtons.All(button => button.Size == new Size(28, 28) &&
+                button.Text == "" && button.Image is Bitmap image && image.Size == new Size(20, 20) &&
+                button.ImageAlign == ContentAlignment.MiddleCenter && button.Padding == Padding.Empty),
+            "Timeline icons are not centered within their buttons.");
+        Check(timelineIconButtons.All(button =>
+            {
+                var image = (Bitmap)button.Image!;
+                int minX = image.Width;
+                int minY = image.Height;
+                int maxX = -1;
+                int maxY = -1;
+                for (int y = 0; y < image.Height; y++)
+                {
+                    for (int x = 0; x < image.Width; x++)
+                    {
+                        if (image.GetPixel(x, y).A <= 16) continue;
+                        minX = Math.Min(minX, x);
+                        minY = Math.Min(minY, y);
+                        maxX = Math.Max(maxX, x);
+                        maxY = Math.Max(maxY, y);
+                    }
+                }
+                return maxX >= minX && maxY >= minY &&
+                    Math.Abs((minX + maxX) / 2d - (image.Width - 1) / 2d) <= 0.5 &&
+                    Math.Abs((minY + maxY) / 2d - (image.Height - 1) / 2d) <= 0.5;
+            }),
+            "At least one timeline glyph is not visually centered inside its icon canvas.");
+        Check(transportControls.Controls.IndexOf(previousFrameButton) <
+            transportControls.Controls.IndexOf(playbackButton) &&
+            transportControls.Controls.IndexOf(playbackButton) < transportControls.Controls.IndexOf(nextFrameButton),
+            "The Play/Pause button is not between the Previous and Next frame buttons.");
+        Bitmap previousFrameImage = previousFrameButton.Image as Bitmap
+            ?? throw new Exception("The timeline Previous frame icon was not a bitmap.");
+        Bitmap nextFrameImage = nextFrameButton.Image as Bitmap
+            ?? throw new Exception("The timeline Next frame icon was not a bitmap.");
+        Check(previousFrameButton.Size == new Size(28, 28) && nextFrameButton.Size == new Size(28, 28) &&
+            previousFrameButton.Text == "" && nextFrameButton.Text == "" &&
+            previousFrameImage.Size == new Size(20, 20) && nextFrameImage.Size == previousFrameImage.Size,
+            "The timeline frame navigation buttons do not use matching square icon sizes.");
+        Check(AreHorizontalMirrors(nextFrameImage, previousFrameImage) &&
+            nextFrameImage.GetPixel(10, 10).A > 0,
+            "The Previous frame icon is not a horizontal flip of the Next frame icon.");
+        nextFrameButton.PerformClick();
+        Check(durationProject.ActiveFrame == secondFrame,
+            "The Next frame button did not select the next frame.");
+        previousFrameButton.PerformClick();
+        Check(durationProject.ActiveFrame == durationProject.Frames[0],
+            "The Previous frame button did not select the previous frame.");
         Bitmap playButtonImage = playbackButton.Image as Bitmap
             ?? throw new Exception("The timeline Play button icon was not a bitmap.");
         Check(playbackButton.Text == "" && playbackButton.Width == playbackButton.Height &&
-            playButtonImage.Size == new Size(24, 24),
-            "The timeline Play button did not display its supplied icon.");
+            playbackButton.Size == new Size(28, 28) && playButtonImage.Size == new Size(20, 20),
+            "The timeline Play button does not match the other transport icon sizes.");
         playbackButton.PerformClick();
         Image pauseButtonImage = playbackButton.Image!;
         Check(playbackButton.AccessibleName == "Pause animation" &&
-            pauseButtonImage is Bitmap pauseIconImage && pauseIconImage.Size == new Size(24, 24) &&
+            pauseButtonImage is Bitmap pauseIconImage && pauseIconImage.Size == new Size(20, 20) &&
             !ReferenceEquals(playButtonImage, pauseButtonImage),
-            "Starting playback did not display the supplied Pause icon.");
+            "Starting playback did not display a Pause icon matching the other transport icons.");
+        Button[] otherAnimationButtons = transportControls.Controls.OfType<Button>()
+            .Concat(frameStrip.Controls.OfType<Button>())
+            .Where(button => !ReferenceEquals(button, playbackButton))
+            .ToArray();
+        Check(playbackButton.Enabled && otherAnimationButtons.Length > 0 &&
+            otherAnimationButtons.All(button => !button.Enabled),
+            "Animation panel buttons remained interactive during playback.");
         int playbackFrameChanges = 0;
         EventHandler playbackFrameChanged = (_, _) => playbackFrameChanges++;
         durationProject.Changed += playbackFrameChanged;
@@ -1963,6 +2447,9 @@ try
         Check(playbackButton.AccessibleName == "Play animation" &&
             ReferenceEquals(playButtonImage, playbackButton.Image),
             "Pausing playback did not restore the supplied Play icon.");
+        Check(playbackButton.Enabled && copyFrameButton.Enabled && pasteFrameButton.Enabled &&
+            renameFrameButton.Enabled && frameStrip.Controls.OfType<Button>().All(button => button.Enabled),
+            "Pausing playback did not restore the animation panel buttons.");
         frameDuration.Value = 175;
         Check(durationProject.Frames[0].DurationMilliseconds == 175 &&
             secondFrame.DurationMilliseconds == 100,
@@ -1986,6 +2473,22 @@ try
                 ReferenceEquals(button.Tag, durationProject.Frames[0])).Text.Contains("175 ms") &&
             secondFrameCard.Text.Contains("250 ms"),
             "Frame selection did not restore and display each frame's independent duration.");
+        int frameCountBeforeAdd = durationProject.Frames.Count;
+        int activeFrameIndexBeforeAdd = durationProject.ActiveFrameIndex;
+        addFrameButton.PerformClick();
+        Check(durationProject.Frames.Count == frameCountBeforeAdd + 1 &&
+            durationProject.ActiveFrameIndex == activeFrameIndexBeforeAdd + 1,
+            "The Add frame icon button did not create and select the new frame after the active frame.");
+        durationProject.ActiveLayer.Image.SetPixel(0, 0, thumbnailColor);
+        PixelFrame sourceFrame = durationProject.ActiveFrame;
+        int frameCountBeforeDuplicate = durationProject.Frames.Count;
+        int activeFrameIndexBeforeDuplicate = durationProject.ActiveFrameIndex;
+        duplicateFrameButton.PerformClick();
+        Check(durationProject.Frames.Count == frameCountBeforeDuplicate + 1 &&
+            durationProject.ActiveFrameIndex == activeFrameIndexBeforeDuplicate + 1 &&
+            durationProject.ActiveFrame != sourceFrame &&
+            durationProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == thumbnailColor.ToArgb(),
+            "The Duplicate frame icon button did not create and select a copy of the active frame.");
     }
     string formRecoveryDirectory = Path.Combine(formStateDirectory, "recovery");
     Guid deferredId = Guid.NewGuid();

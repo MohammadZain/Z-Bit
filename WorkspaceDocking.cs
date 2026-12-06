@@ -7,7 +7,8 @@ internal enum WorkspaceDockLocation
     Left,
     Right,
     Bottom,
-    Floating
+    Floating,
+    LeftOfPreview
 }
 
 internal sealed record WorkspacePanelDefinition(
@@ -44,11 +45,11 @@ internal sealed class WorkspacePreferencesStore(string path)
             WorkspacePreferences preferences = JsonSerializer.Deserialize<WorkspacePreferences>(stream)
                 ?? throw new InvalidDataException("The workspace preferences file is empty or invalid.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            if (preferences.Version != 1 || preferences.Panels is null)
+            if (preferences.Version is not (1 or 2) || preferences.Panels is null)
                 throw new InvalidDataException("The workspace preferences format is not supported.");
             foreach (WorkspacePanelPreference preference in preferences.Panels)
             {
-                if (preference is null || preference.Id is not ("tools" or "layers" or "timeline") ||
+                if (preference is null || preference.Id is not ("tools" or "layers" or "preview" or "timeline") ||
                     !ids.Add(preference.Id) || !Enum.IsDefined(preference.Location) ||
                     preference.FloatingBounds.Width is < 0 or > 8192 ||
                     preference.FloatingBounds.Height is < 0 or > 8192 ||
@@ -82,6 +83,7 @@ internal sealed class WorkspaceDockManager : IDisposable
     private readonly Form owner;
     private readonly TableLayoutPanel workspace;
     private readonly WorkspaceDockZone leftZone;
+    private readonly WorkspaceDockZone leftOfPreviewZone;
     private readonly WorkspaceDockZone rightZone;
     private readonly WorkspaceDockZone bottomZone;
     private readonly Panel hiddenPanelHost = new() { Visible = false };
@@ -100,20 +102,40 @@ internal sealed class WorkspaceDockManager : IDisposable
         this.workspace = workspace;
         this.persist = persist;
         leftZone = new WorkspaceDockZone(this, WorkspaceDockLocation.Left);
+        leftOfPreviewZone = new WorkspaceDockZone(this, WorkspaceDockLocation.LeftOfPreview);
         rightZone = new WorkspaceDockZone(this, WorkspaceDockLocation.Right);
         bottomZone = new WorkspaceDockZone(this, WorkspaceDockLocation.Bottom);
 
         workspace.Controls.Add(leftZone, 0, 0);
         workspace.SetRowSpan(leftZone, 2);
-        workspace.Controls.Add(rightZone, 2, 0);
+        workspace.Controls.Add(leftOfPreviewZone, 2, 0);
+        workspace.Controls.Add(rightZone, 3, 0);
         workspace.Controls.Add(bottomZone, 1, 1);
-        workspace.SetColumnSpan(bottomZone, 2);
+        workspace.SetColumnSpan(bottomZone, 3);
         workspace.Controls.Add(hiddenPanelHost, 0, 0);
         hiddenPanelHost.SendToBack();
         workspace.SizeChanged += WorkspaceSizeChanged;
 
         Dictionary<string, WorkspacePanelPreference> saved = preferences?.Panels
             .ToDictionary(preference => preference.Id, StringComparer.Ordinal) ?? [];
+        if (preferences?.Version == 1 &&
+            definitions.Any(definition => definition.Id == "preview") &&
+            saved.TryGetValue("layers", out WorkspacePanelPreference? previousLayersPanel))
+        {
+            if (!saved.ContainsKey("preview"))
+            {
+                saved.Remove("layers");
+                saved.Add("preview", previousLayersPanel with { Id = "preview" });
+            }
+            else if (saved["preview"].Location == WorkspaceDockLocation.Right &&
+                previousLayersPanel.Location == WorkspaceDockLocation.Right)
+            {
+                saved["layers"] = previousLayersPanel with
+                {
+                    Location = WorkspaceDockLocation.LeftOfPreview
+                };
+            }
+        }
         panelOrder = [];
         foreach (WorkspacePanelDefinition definition in definitions)
         {
@@ -387,13 +409,16 @@ internal sealed class WorkspaceDockManager : IDisposable
     private void UpdateZones()
     {
         leftZone.UpdateContent();
+        leftOfPreviewZone.UpdateContent();
         rightZone.UpdateContent();
         bottomZone.UpdateContent();
         int bottomHeight = bottomZone.HasPanels ? Math.Clamp(workspace.ClientSize.Height / 2, 192, 225) : 28;
         if (workspace.ColumnStyles[0].Width != (leftZone.HasPanels ? 230 : 28))
             workspace.ColumnStyles[0].Width = leftZone.HasPanels ? 230 : 28;
-        if (workspace.ColumnStyles[2].Width != (rightZone.HasPanels ? 250 : 28))
-            workspace.ColumnStyles[2].Width = rightZone.HasPanels ? 250 : 28;
+        if (workspace.ColumnStyles[2].Width != (leftOfPreviewZone.HasPanels ? 250 : 28))
+            workspace.ColumnStyles[2].Width = leftOfPreviewZone.HasPanels ? 250 : 28;
+        if (workspace.ColumnStyles[3].Width != (rightZone.HasPanels ? 200 : 28))
+            workspace.ColumnStyles[3].Width = rightZone.HasPanels ? 200 : 28;
         if (workspace.RowStyles[1].Height != bottomHeight)
             workspace.RowStyles[1].Height = bottomHeight;
     }
@@ -403,6 +428,7 @@ internal sealed class WorkspaceDockManager : IDisposable
     private WorkspaceDockZone GetZone(WorkspaceDockLocation location) => location switch
     {
         WorkspaceDockLocation.Left => leftZone,
+        WorkspaceDockLocation.LeftOfPreview => leftOfPreviewZone,
         WorkspaceDockLocation.Right => rightZone,
         WorkspaceDockLocation.Bottom => bottomZone,
         _ => throw new ArgumentOutOfRangeException(nameof(location))
@@ -412,7 +438,7 @@ internal sealed class WorkspaceDockManager : IDisposable
     {
         if (disposed && userInitiated)
             return;
-        persist(new WorkspacePreferences(1, panelOrder.Select(ToPreference).ToList()), userInitiated);
+        persist(new WorkspacePreferences(2, panelOrder.Select(ToPreference).ToList()), userInitiated);
     }
 
     private WorkspacePanelPreference ToPreference(PanelState state) => new(
@@ -469,6 +495,7 @@ internal sealed class WorkspaceDockManager : IDisposable
                 Text = location switch
                 {
                     WorkspaceDockLocation.Left => "L",
+                    WorkspaceDockLocation.LeftOfPreview => "LP",
                     WorkspaceDockLocation.Right => "R",
                     WorkspaceDockLocation.Bottom => "B",
                     _ => ""
@@ -659,10 +686,16 @@ internal sealed class WorkspaceDockManager : IDisposable
             foreach (ToolStripItem oldItem in dockMenu.Items.Cast<ToolStripItem>().ToArray())
                 oldItem.Dispose();
             foreach (WorkspaceDockLocation destination in new[]
-                { WorkspaceDockLocation.Left, WorkspaceDockLocation.Right, WorkspaceDockLocation.Bottom })
+                {
+                    WorkspaceDockLocation.Left, WorkspaceDockLocation.LeftOfPreview,
+                    WorkspaceDockLocation.Right, WorkspaceDockLocation.Bottom
+                })
             {
                 WorkspaceDockLocation target = destination;
-                var item = new ToolStripMenuItem($"Dock {target}")
+                string title = target == WorkspaceDockLocation.LeftOfPreview
+                    ? "Dock Left of Preview"
+                    : $"Dock {target}";
+                var item = new ToolStripMenuItem(title)
                 {
                     Enabled = location != target
                 };

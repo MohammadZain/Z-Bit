@@ -12,6 +12,8 @@ public partial class Form1 : Form
     private static readonly Color PanelColor = Color.FromArgb(45, 45, 61);
     private static readonly Color ButtonColor = Color.FromArgb(39, 39, 53);
     private static readonly Font ToolbarIconFont = new("Segoe UI Symbol", 12, FontStyle.Regular);
+    private ToolTip toolTip = null!;
+    private readonly Dictionary<Button, DisabledButtonIconState> disabledButtonIcons = [];
     private readonly List<PixelProject> projects = [];
     private readonly List<PixelProject> recentProjects = [];
     private readonly List<RecentProjectEntry> savedRecentProjects = [];
@@ -77,6 +79,14 @@ public partial class Form1 : Form
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit",
             "keyboard-shortcuts.json"));
         InitializeComponent();
+        toolTip = new ToolTip
+        {
+            InitialDelay = 1000,
+            ReshowDelay = 200,
+            AutoPopDelay = 10000,
+            ShowAlways = true
+        };
+        Disposed += (_, _) => toolTip.Dispose();
         BackColor = Color.FromArgb(32, 32, 46);
         ForeColor = Color.FromArgb(230, 230, 240);
         using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zbit.ico")
@@ -1121,10 +1131,11 @@ public partial class Form1 : Form
         }
         layout.Controls.Add(header, 0, 1);
 
-        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 2 };
+        var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
+        workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 225));
         layout.Controls.Add(workspace, 0, 2);
@@ -1162,7 +1173,7 @@ public partial class Form1 : Form
         var eyedropper = CreateButton("Eyedropper");
         var fill = CreateButton("Fill");
         var zoomTool = CreateButton("Zoom");
-        zoomTool.AccessibleDescription = "Click the canvas to zoom in; Alt-click to zoom out.";
+        zoomTool.AccessibleDescription = "Zoom in; Alt-click out.";
         var line = CreateButton("Line");
         var rectangle = CreateButton("Rectangle");
         var ellipse = CreateButton("Ellipse");
@@ -1286,10 +1297,11 @@ public partial class Form1 : Form
         createPaletteButton.AccessibleName = "Create palette";
         createPaletteButton.Margin = new Padding(1, 1, 2, 1);
         SetToolbarIcon(createPaletteButton, "plus");
-        var deletePaletteButton = CreateButton("-");
+        var deletePaletteButton = CreateButton("");
         deletePaletteButton.Size = new Size(25, 25);
         deletePaletteButton.AccessibleName = "Delete palette";
         deletePaletteButton.Margin = new Padding(1);
+        SetToolbarIcon(deletePaletteButton, "trash");
         paletteSelectorRow.Controls.Add(paletteSelector);
         paletteSelectorRow.Controls.Add(createPaletteButton);
         paletteSelectorRow.Controls.Add(deletePaletteButton);
@@ -1524,7 +1536,7 @@ public partial class Form1 : Form
             WrapContents = false,
             AutoScroll = true,
             Padding = new Padding(10),
-            AccessibleName = "Layers and preview panel"
+            AccessibleName = "Preview panel"
         };
         previewPanel.Controls.Add(new CanvasPreview(project)
         {
@@ -1533,9 +1545,19 @@ public partial class Form1 : Form
             BackColor = BackColor,
             AccessibleName = "Artwork preview"
         });
+        var layersPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(10),
+            AccessibleName = "Layers panel"
+        };
         var layersSectionHeader = SectionHeader("Layers", 270);
         layersSectionHeader.Margin = new Padding(0, 10, 0, 4);
-        previewPanel.Controls.Add(layersSectionHeader);
+        layersPanel.Controls.Add(layersSectionHeader);
         var layerRows = new FlowLayoutPanel
         {
             Size = new Size(270, 38),
@@ -1552,7 +1574,7 @@ public partial class Form1 : Form
         };
         layerRows.Dock = DockStyle.Top;
         layerRowsViewport.Controls.Add(layerRows);
-        previewPanel.Controls.Add(layerRowsViewport);
+        layersPanel.Controls.Add(layerRowsViewport);
         var layerButtons = new FlowLayoutPanel
         {
             Size = new Size(270, 95),
@@ -1573,14 +1595,14 @@ public partial class Form1 : Form
         var layerUp = LayerButton("Up");
         var layerDown = LayerButton("Down");
         var mergeLayer = LayerButton("Merge down");
-        previewPanel.Controls.Add(layerButtons);
+        layersPanel.Controls.Add(layerButtons);
         var layerOpacityLabel = new Label
         {
             Text = "Opacity: 100%",
             AutoSize = true,
             Margin = new Padding(3, 12, 3, 3)
         };
-        previewPanel.Controls.Add(layerOpacityLabel);
+        layersPanel.Controls.Add(layerOpacityLabel);
         var layerOpacity = new TrackBar
         {
             Minimum = 0,
@@ -1595,7 +1617,7 @@ public partial class Form1 : Form
             Margin = new Padding(0, 4, 0, 0),
             AccessibleName = "Layer opacity from 0 to 100 percent"
         };
-        previewPanel.Controls.Add(layerOpacity);
+        layersPanel.Controls.Add(layerOpacity);
 
         var timeline = new TableLayoutPanel
         {
@@ -1644,33 +1666,48 @@ public partial class Form1 : Form
             timelineControls.Controls.Add(button);
             return button;
         }
+        Image SetTransportIcon(Button button, string imageName, string accessibleName, string description)
+        {
+            button.Text = "";
+            button.AutoSize = false;
+            button.Size = new Size(28, 28);
+            button.Padding = Padding.Empty;
+            button.ImageAlign = ContentAlignment.MiddleCenter;
+            button.AccessibleName = accessibleName;
+            button.AccessibleDescription = description;
+            Image icon = LoadToolbarImage(imageName);
+            button.Image = icon;
+            button.Disposed += (_, _) => icon.Dispose();
+            return icon;
+        }
         var addFrame = FrameButton("Add");
+        SetTransportIcon(addFrame, "add-frame", "Add frame", "Add frame.");
         var duplicateFrame = FrameButton("Duplicate");
+        SetTransportIcon(duplicateFrame, "duplicate-frame", "Duplicate frame", "Duplicate frame.");
         var copyFrame = FrameButton("Copy");
+        SetTransportIcon(copyFrame, "copy-frame", "Copy frame contents", "Copy frame.");
         var pasteFrame = FrameButton("Paste");
+        SetTransportIcon(pasteFrame, "delete-frame", "Paste frame contents", "Paste frame.");
         pasteFrame.Enabled = false;
         var deleteFrame = FrameButton("Delete");
+        SetTransportIcon(deleteFrame, "rename-frame", "Delete frame", "Delete frame.");
         var renameFrame = FrameButton("Rename");
+        SetTransportIcon(renameFrame, "paste-frame", "Rename frame", "Rename frame.");
         var frameEarlier = FrameButton("Earlier");
+        SetTransportIcon(frameEarlier, "earlier-frame", "Move frame earlier", "Move frame earlier.");
         var frameLater = FrameButton("Later");
+        SetTransportIcon(frameLater, "later-frame", "Move frame later", "Move frame later.");
         var previousFrame = FrameButton("Previous");
-        var nextFrame = FrameButton("Next");
+        SetTransportIcon(previousFrame, "previous-frame", "Previous frame", "Previous frame.");
         var playPause = FrameButton("Play");
-        playPause.Text = "";
-        playPause.AutoSize = false;
-        playPause.Size = new Size(28, 28);
-        playPause.Padding = Padding.Empty;
-        playPause.ImageAlign = ContentAlignment.MiddleCenter;
-        Image playIcon = LoadToolbarImage("play");
+        Image playIcon = SetTransportIcon(playPause, "play", "Play animation", "Play animation.");
         Image pauseIcon = LoadToolbarImage("pause");
-        playPause.Image = playIcon;
-        playPause.AccessibleDescription = "Start timeline playback.";
         playPause.Disposed += (_, _) =>
         {
-            playIcon.Dispose();
             pauseIcon.Dispose();
         };
-        playPause.AccessibleName = "Play animation";
+        var nextFrame = FrameButton("Next");
+        SetTransportIcon(nextFrame, "next-frame", "Next frame", "Next frame.");
         timelineControls.Controls.Add(new Label
         {
             Text = "Frame duration (ms)",
@@ -1832,6 +1869,7 @@ public partial class Form1 : Form
                     if (!frameCards.TryGetValue(frame, out Button? card)) continue;
                     card.Size = compact ? new Size(136, 54) : new Size(88, 100);
                     card.Margin = compact ? Padding.Empty : new Padding(3);
+                    card.Padding = new Padding(2);
                     card.TextImageRelation = compact ? TextImageRelation.ImageBeforeText : TextImageRelation.ImageAboveText;
                     card.TextAlign = compact ? ContentAlignment.MiddleCenter : ContentAlignment.BottomCenter;
                     card.ImageAlign = compact ? ContentAlignment.MiddleLeft : ContentAlignment.TopCenter;
@@ -1845,7 +1883,7 @@ public partial class Form1 : Form
         frameStrip.ClientSizeChanged += (_, _) => UpdateFrameCardLayout();
         Bitmap CreateFrameThumbnail(PixelFrame frame)
         {
-            const int size = 48;
+            const int size = 44;
             var thumbnail = new Bitmap(size, size, PixelFormat.Format32bppArgb);
             using var graphics = Graphics.FromImage(thumbnail);
             graphics.Clear(Color.FromArgb(190, 190, 190));
@@ -1879,7 +1917,8 @@ public partial class Form1 : Form
         var dockManager = new WorkspaceDockManager(this, workspace,
         [
             new WorkspacePanelDefinition("tools", "Tools", tools, WorkspaceDockLocation.Left),
-            new WorkspacePanelDefinition("layers", "Preview", previewPanel, WorkspaceDockLocation.Right),
+            new WorkspacePanelDefinition("preview", "Preview", previewPanel, WorkspaceDockLocation.Right),
+            new WorkspacePanelDefinition("layers", "Layers", layersPanel, WorkspaceDockLocation.LeftOfPreview),
             new WorkspacePanelDefinition("timeline", "Animation", timeline, WorkspaceDockLocation.Bottom)
         ], workspacePreferences, SaveWorkspacePreferences);
         activeDockManager = dockManager;
@@ -1892,6 +1931,36 @@ public partial class Form1 : Form
 
         var playbackTimer = new System.Windows.Forms.Timer();
         bool isPlaying = false;
+        var animationButtonStates = new Dictionary<Button, bool>();
+        IEnumerable<Button> AnimationPanelButtons(Control parent)
+        {
+            foreach (Control control in parent.Controls)
+            {
+                if (control is Button button)
+                    yield return button;
+                foreach (Button nestedButton in AnimationPanelButtons(control))
+                    yield return nestedButton;
+            }
+        }
+        void SetAnimationPanelButtonsEnabled(bool enabled)
+        {
+            if (enabled)
+            {
+                foreach ((Button button, bool wasEnabled) in animationButtonStates)
+                    if (!button.IsDisposed)
+                        button.Enabled = wasEnabled;
+                animationButtonStates.Clear();
+                return;
+            }
+
+            foreach (Button button in AnimationPanelButtons(timeline))
+            {
+                if (ReferenceEquals(button, playPause))
+                    continue;
+                animationButtonStates.TryAdd(button, button.Enabled);
+                button.Enabled = false;
+            }
+        }
         double PlaybackSpeedMultiplier() => playbackSpeed.SelectedIndex switch
         {
             0 => 0.25,
@@ -1924,7 +1993,11 @@ public partial class Form1 : Form
             canvas.Invalidate();
             playPause.Image = playIcon;
             playPause.AccessibleName = "Play animation";
-            playPause.AccessibleDescription = "Start timeline playback.";
+            playPause.AccessibleDescription = "Play animation.";
+            toolTip.SetToolTip(playPause, playPause.AccessibleDescription);
+            SetAnimationPanelButtonsEnabled(true);
+            if (!timeline.IsDisposed)
+                UpdateTimeline();
         }
         exportFramesButton.Click += async (_, _) =>
         {
@@ -1947,7 +2020,9 @@ public partial class Form1 : Form
             canvas.Enabled = false;
             playPause.Image = pauseIcon;
             playPause.AccessibleName = "Pause animation";
-            playPause.AccessibleDescription = "Pause timeline playback.";
+            playPause.AccessibleDescription = "Pause animation.";
+            toolTip.SetToolTip(playPause, playPause.AccessibleDescription);
+            SetAnimationPanelButtonsEnabled(false);
             canvas.Invalidate();
             ScheduleActiveFrame();
         }
@@ -2071,6 +2146,7 @@ public partial class Form1 : Form
                     bool selected = index == project.ActiveFrameIndex;
                     card.AccessibleName = $"Frame {index + 1}: {frame.Name}, {frame.DurationMilliseconds} ms";
                     card.Image = GetFrameThumbnail(frame);
+                    ConfigureDisabledButtonIcon(card);
                     card.BackColor = selected ? Color.FromArgb(45, 93, 160) : ButtonColor;
                     card.ForeColor = ForeColor;
                     card.FlatAppearance.BorderColor = selected
@@ -2090,6 +2166,8 @@ public partial class Form1 : Form
                 frameLater.Enabled = nextFrame.Enabled = project.ActiveFrameIndex < count - 1;
                 pasteFrame.Enabled = frameClipboard is not null;
                 UpdatePlaybackFrameRate();
+                if (isPlaying)
+                    SetAnimationPanelButtonsEnabled(false);
             }
             finally { updatingTimeline = false; }
         }
@@ -2304,11 +2382,11 @@ public partial class Form1 : Form
         void ResizeLayerPanel()
         {
             int availableWidth = Math.Max(1,
-                previewPanel.ClientSize.Width - previewPanel.Padding.Horizontal - 12);
+                layersPanel.ClientSize.Width - layersPanel.Padding.Horizontal - 12);
             layersSectionHeader.Width = availableWidth;
             layerRowsViewport.Width = availableWidth;
             layerButtons.Width = availableWidth;
-            layerOpacity.Width = availableWidth;
+            layerOpacity.Width = Math.Min(190, availableWidth);
 
             int buttonWidth = Math.Max(1, (availableWidth - 20) / 3);
             foreach (Button button in layerButtons.Controls.OfType<Button>())
@@ -2318,12 +2396,18 @@ public partial class Form1 : Form
             int rowListWidth = Math.Max(1, layerRowsViewport.ClientSize.Width -
                 SystemInformation.VerticalScrollBarWidth - 8);
             int rowsHeight = Math.Max(38, layerRowControls.Count * 38 + 2);
-            layerRowsViewport.Height = Math.Min(150, rowsHeight);
+            int reservedHeight = layersSectionHeader.Height + layersSectionHeader.Margin.Vertical +
+                layerButtons.Height + layerButtons.Margin.Vertical +
+                layerOpacityLabel.Height + layerOpacityLabel.Margin.Vertical +
+                layerOpacity.Height + layerOpacity.Margin.Vertical + 8;
+            layerRowsViewport.Height = Math.Max(80,
+                layersPanel.ClientSize.Height - layersPanel.Padding.Vertical - reservedHeight);
             layerRows.Size = new Size(rowListWidth, rowsHeight);
             int rowWidth = Math.Max(1, layerRows.ClientSize.Width - 8);
             foreach (Control row in layerRows.Controls)
                 row.Width = rowWidth;
         }
+        layersPanel.SizeChanged += (_, _) => ResizeLayerPanel();
         previewPanel.SizeChanged += (_, _) => ResizeLayerPanel();
         layerRowsViewport.SizeChanged += (_, _) => ResizeLayerPanel();
         ResizeLayerPanel();
@@ -2416,6 +2500,7 @@ public partial class Form1 : Form
                         row.Controls.Add(visibility, 0, 0);
                         row.Controls.Add(locked, 1, 0);
                         row.Controls.Add(select, 2, 0);
+                        SetIconButtonToolTips(row);
                         layerRows.Controls.Add(row);
                         layerDropTargets.Add(row, layer);
                         layerRowControls.Add(layer, (visibility, locked, select, visibleIcon, hiddenIcon));
@@ -2494,8 +2579,18 @@ public partial class Form1 : Form
                 deleteLayer.Enabled = !project.ActiveLayer.Locked;
                 layerUp.Enabled = index < project.Layers.Count - 1;
                 layerDown.Enabled = index > 0;
-                mergeLayer.Enabled = index > 0 && project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
-                    project.Layers[index - 1].Visible && !project.Layers[index - 1].Locked;
+                PixelLayer[] layersToMerge = selectedLayers.Where(project.Layers.Contains).ToArray();
+                if (layersToMerge.Length > 1)
+                {
+                    mergeLayer.Text = "Merge";
+                    mergeLayer.Enabled = layersToMerge.All(layer => layer.Visible && !layer.Locked);
+                }
+                else
+                {
+                    mergeLayer.Text = "Merge down";
+                    mergeLayer.Enabled = index > 0 && project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
+                        project.Layers[index - 1].Visible && !project.Layers[index - 1].Locked;
+                }
             }
             finally { updatingLayers = false; }
         }
@@ -2537,7 +2632,14 @@ public partial class Form1 : Form
         };
         layerUp.Click += (_, _) => RunLayerAction(() => project.MoveLayer(1));
         layerDown.Click += (_, _) => RunLayerAction(() => project.MoveLayer(-1));
-        mergeLayer.Click += (_, _) => RunLayerAction(project.MergeDown);
+        mergeLayer.Click += (_, _) => RunLayerAction(() =>
+        {
+            PixelLayer[] layersToMerge = canvas.SelectedLayers;
+            if (layersToMerge.Length > 1)
+                project.MergeLayers(layersToMerge);
+            else
+                project.MergeDown();
+        });
         renameLayer.Click += (_, _) =>
         {
             using var dialog = new Form
@@ -2946,8 +3048,8 @@ public partial class Form1 : Form
             filledShape.Enabled = canvas.IsRectangle || canvas.IsEllipse;
             colorButton.Text = "Color...";
             UpdateColorControls();
-            undoButton.Enabled = project.CanUndo;
-            redoButton.Enabled = project.CanRedo;
+            undoButton.Enabled = project.CanUndo || canvas.CanUndoSelection;
+            redoButton.Enabled = project.CanRedo || canvas.CanRedoSelection;
             updatingGridControls = true;
             isometricGrid.Enabled = project.GridSettings.Mode == ProjectGridMode.Isometric;
             isometricGrid.Checked = project.GridSettings.Visible;
@@ -2964,7 +3066,7 @@ public partial class Form1 : Form
         {
             if (temporaryEyedropperActive && tool != eyedropper)
                 temporaryEyedropperActive = false;
-            canvas.FinishStroke();
+            canvas.FinishStrokePreservingFloatingSelection();
             canvas.IsPencil = tool == pencil;
             if (!canvas.IsPencil) canvas.ResetPencilAnchor();
             canvas.IsEraser = tool == eraser;
@@ -3081,9 +3183,22 @@ public partial class Form1 : Form
         void UndoEdit(bool redo)
         {
             canvas.FinishStroke();
-            if (redo) project.Redo(); else project.Undo();
-            canvas.ClearSelection();
+            if (redo)
+            {
+                if (canvas.ShouldRedoSelection(project.Revision, project.CanRedo))
+                    canvas.RedoSelection();
+                else if (project.CanRedo)
+                    project.Redo();
+            }
+            else
+            {
+                if (canvas.ShouldUndoSelection(project.Revision, project.CanUndo))
+                    canvas.UndoSelection();
+                else if (project.CanUndo)
+                    project.Undo();
+            }
             canvas.ResetPencilAnchor();
+            UpdateControls();
         }
         copy.Click += (_, _) => CopySelection();
         paste.Click += (_, _) => PasteSelection();
@@ -3091,8 +3206,14 @@ public partial class Form1 : Form
         undoButton.Click += (_, _) => UndoEdit(false);
         redoButton.Click += (_, _) => UndoEdit(true);
         EventHandler changed = (_, _) => UpdateControls();
+        EventHandler selectionHistoryChanged = (_, _) => UpdateControls();
         project.Changed += changed;
-        layout.Disposed += (_, _) => project.Changed -= changed;
+        canvas.SelectionHistoryChanged += selectionHistoryChanged;
+        layout.Disposed += (_, _) =>
+        {
+            project.Changed -= changed;
+            canvas.SelectionHistoryChanged -= selectionHistoryChanged;
+        };
         SelectTool(pencil);
 
         Control? FindFocusedControl(Control root)
@@ -3139,14 +3260,14 @@ public partial class Form1 : Form
             canvas.FinishStroke();
             try
             {
-                if (canvas.IsMove)
+                if (canvas.Selection is Rectangle selected)
+                {
+                    project.DeleteRegion(selected, canvas.SelectionMask);
+                }
+                else if (canvas.IsMove)
                 {
                     project.DeleteLayer();
                     canvas.ClearSelection();
-                }
-                else if (canvas.Selection is Rectangle selected)
-                {
-                    project.DeleteRegion(selected, canvas.SelectionMask);
                 }
                 else
                 {
@@ -3156,7 +3277,7 @@ public partial class Form1 : Form
             catch (InvalidOperationException exception)
             {
                 MessageBox.Show(this, exception.Message,
-                    canvas.IsMove ? "Delete Layer" : "Delete Selection",
+                    canvas.Selection is not null ? "Delete Selection" : "Delete Layer",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return true;
@@ -3415,7 +3536,7 @@ public partial class Form1 : Form
         layerMenu.DropDownItems.Add(new ToolStripSeparator());
         layerMenu.DropDownItems.Add(Command("Move Layer Up", () => layerUp.PerformClick()));
         layerMenu.DropDownItems.Add(Command("Move Layer Down", () => layerDown.PerformClick()));
-        layerMenu.DropDownItems.Add(Command("Merge Down", () => mergeLayer.PerformClick()));
+        layerMenu.DropDownItems.Add(Command("Merge Layers", () => mergeLayer.PerformClick()));
 
         var frameMenu = new ToolStripMenuItem("Frame");
         frameMenu.DropDownItems.Add(Command("Add Frame", () => addFrame.PerformClick()));
@@ -3499,7 +3620,131 @@ public partial class Form1 : Form
         KeyUp += releaseSpace;
         Deactivate += deactivate;
         layout.Disposed += (_, _) => { KeyDown -= shortcuts; KeyUp -= releaseSpace; Deactivate -= deactivate; KeyPreview = false; };
+        SetIconButtonToolTips(layout);
         Controls.Add(layout);
+    }
+
+    private void SetIconButtonToolTips(Control parent)
+    {
+        foreach (Control control in parent.Controls)
+        {
+            if (control is Button button)
+            {
+                if (button.Image is not null)
+                    ConfigureDisabledButtonIcon(button);
+
+                if (string.IsNullOrWhiteSpace(button.Text) && button.Image is not null)
+                {
+                    string description = button.AccessibleDescription ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(description))
+                    {
+                        string accessibleName = button.AccessibleName ?? string.Empty;
+                        description = accessibleName switch
+                        {
+                            "New project" => "Create project.",
+                            "Open project" => "Open project.",
+                            "Save project" => "Save project.",
+                            "Undo" => "Undo last edit.",
+                            "Redo" => "Redo last edit.",
+                            "Move" => "Move pixels or selection.",
+                            "Selection" => "Select canvas area.",
+                            "Pencil" => "Draw pixels.",
+                            "Eraser" => "Erase pixels.",
+                            "Fill bucket" => "Fill an area.",
+                            "Eyedropper" => "Pick canvas color.",
+                            "Zoom" => "Zoom in; Alt-click out.",
+                            "Rectangle" => "Draw rectangle.",
+                            "Ellipse" => "Draw ellipse.",
+                            "Line" => "Draw line.",
+                            "Hand / pan" => "Pan canvas.",
+                            "Create palette" => "Create palette.",
+                            "Swap foreground and background colors" => "Swap foreground/background colors.",
+                            _ when accessibleName.StartsWith("Toggle visibility:", StringComparison.Ordinal) =>
+                                "Show/hide layer.",
+                            _ => accessibleName
+                        };
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(description))
+                        toolTip.SetToolTip(button, description);
+                }
+            }
+
+            if (control.HasChildren)
+                SetIconButtonToolTips(control);
+        }
+    }
+
+    private void ConfigureDisabledButtonIcon(Button button)
+    {
+        if (!disabledButtonIcons.TryGetValue(button, out DisabledButtonIconState? state))
+        {
+            state = new DisabledButtonIconState();
+            disabledButtonIcons.Add(button, state);
+            button.EnabledChanged += (_, _) => UpdateDisabledButtonIcon(button, state);
+            button.Disposed += (_, _) =>
+            {
+                if (disabledButtonIcons.Remove(button, out DisabledButtonIconState? disposedState))
+                    disposedState.DisabledImage?.Dispose();
+            };
+        }
+
+        UpdateDisabledButtonIcon(button, state);
+    }
+
+    private static void UpdateDisabledButtonIcon(Button button, DisabledButtonIconState state)
+    {
+        if (button.Enabled)
+        {
+            if (state.DisabledImage is null)
+                return;
+
+            if (ReferenceEquals(button.Image, state.DisabledImage))
+                button.Image = state.OriginalImage;
+            else
+                state.OriginalImage = button.Image;
+            state.DisabledImage.Dispose();
+            state.DisabledImage = null;
+            return;
+        }
+
+        if (state.DisabledImage is not null && ReferenceEquals(button.Image, state.DisabledImage))
+            return;
+
+        state.DisabledImage?.Dispose();
+        state.OriginalImage = button.Image;
+        if (state.OriginalImage is null)
+        {
+            state.DisabledImage = null;
+            return;
+        }
+
+        state.DisabledImage = CreateDisabledButtonIcon(state.OriginalImage);
+        button.Image = state.DisabledImage;
+    }
+
+    private static Bitmap CreateDisabledButtonIcon(Image image)
+    {
+        var disabledImage = new Bitmap(image.Width, image.Height, PixelFormat.Format32bppArgb);
+        using var graphics = Graphics.FromImage(disabledImage);
+        using var attributes = new ImageAttributes();
+        attributes.SetColorMatrix(new ColorMatrix(new[]
+        {
+            new[] { 0.65f, 0f, 0f, 0f, 0f },
+            new[] { 0f, 0.65f, 0f, 0f, 0f },
+            new[] { 0f, 0f, 0.65f, 0f, 0f },
+            new[] { 0f, 0f, 0f, 1f, 0f },
+            new[] { 0f, 0f, 0f, 0f, 1f }
+        }));
+        graphics.DrawImage(image, new Rectangle(0, 0, image.Width, image.Height),
+            0, 0, image.Width, image.Height, GraphicsUnit.Pixel, attributes);
+        return disabledImage;
+    }
+
+    private sealed class DisabledButtonIconState
+    {
+        public Image? OriginalImage { get; set; }
+        public Bitmap? DisabledImage { get; set; }
     }
 
     private bool TryApplyKeyboardShortcuts(KeyboardShortcutConfiguration configuration)
@@ -3711,12 +3956,12 @@ public partial class Form1 : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(18),
             ColumnCount = 2,
-            RowCount = 5
+            RowCount = 6
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        for (int index = 0; index < 3; index++)
+        for (int index = 0; index < 4; index++)
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(new Label
@@ -3733,7 +3978,8 @@ public partial class Form1 : Form
             string title = preference.Id switch
             {
                 "tools" => "Tools",
-                "layers" => "Preview",
+                "layers" => "Layers",
+                "preview" => "Preview",
                 "timeline" => "Timeline",
                 _ => preference.Id
             };
@@ -3746,8 +3992,16 @@ public partial class Form1 : Form
                 BackColor = ButtonColor,
                 ForeColor = ForeColor
             };
-            location.Items.AddRange(["Left", "Right", "Bottom", "Floating"]);
-            location.SelectedItem = preference.Location.ToString();
+            location.Items.AddRange(["Left", "Left of Preview", "Right", "Bottom", "Floating"]);
+            location.SelectedItem = preference.Location switch
+            {
+                WorkspaceDockLocation.Left => "Left",
+                WorkspaceDockLocation.LeftOfPreview => "Left of Preview",
+                WorkspaceDockLocation.Right => "Right",
+                WorkspaceDockLocation.Bottom => "Bottom",
+                WorkspaceDockLocation.Floating => "Floating",
+                _ => throw new ArgumentOutOfRangeException(nameof(preference.Location))
+            };
             controls.Add(preference.Id, location);
             layout.Controls.Add(location, 1, row);
         }
@@ -3763,16 +4017,25 @@ public partial class Form1 : Form
             var updated = dockManager.GetPreferences().Select(preference =>
             {
                 ComboBox location = controls[preference.Id];
+                WorkspaceDockLocation selectedLocation = (string)location.SelectedItem! switch
+                {
+                    "Left" => WorkspaceDockLocation.Left,
+                    "Left of Preview" => WorkspaceDockLocation.LeftOfPreview,
+                    "Right" => WorkspaceDockLocation.Right,
+                    "Bottom" => WorkspaceDockLocation.Bottom,
+                    "Floating" => WorkspaceDockLocation.Floating,
+                    string selected => throw new ArgumentException($"Unknown docking location: {selected}")
+                };
                 return preference with
                 {
-                    Location = Enum.Parse<WorkspaceDockLocation>((string)location.SelectedItem!)
+                    Location = selectedLocation
                 };
             }).ToList();
             dockManager.ApplyPreferences(updated);
             dialog.DialogResult = DialogResult.OK;
         };
-        layout.Controls.Add(cancel, 0, 4);
-        layout.Controls.Add(apply, 1, 4);
+        layout.Controls.Add(cancel, 0, 5);
+        layout.Controls.Add(apply, 1, 5);
         dialog.Controls.Add(layout);
         dialog.AcceptButton = apply;
         dialog.CancelButton = cancel;
@@ -4702,6 +4965,7 @@ public partial class Form1 : Form
         {
             "move" or "select" or "open" or "save" or "undo" or "redo" or "new" or "pencil" or "eraser" or "fill" or "eyedropper" or
                 "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" => name,
+                "trash" => "rename-frame",
             "zoom" => "zoom-in",
             _ => null
         };
@@ -4902,8 +5166,17 @@ public partial class Form1 : Form
         private Rectangle? selection;
         private Bitmap? selectionMask;
         private Point? selectionStart;
+        private Rectangle? selectionAtDragStart;
+        private int[]? selectionMaskAtDragStart;
+        private SelectionSnapshot? selectionSnapshotAtDragStart;
+        private readonly Stack<SelectionHistoryEntry> selectionUndo = new();
+        private readonly Stack<SelectionHistoryEntry> selectionRedo = new();
+        private Rectangle? selectionPreview;
+        private SelectionOperation selectionOperation;
         private bool selectionMoved;
         private bool movingSelection;
+        private bool floatingSelection;
+        private Rectangle? floatingSelectionOrigin;
         private bool movingWholeLayer;
         private bool duplicateWholeLayerOnMove;
         private bool duplicateWholeLayerUndo;
@@ -4919,8 +5192,40 @@ public partial class Form1 : Form
         private Point? lastPencilPoint;
         private Point? pencilStrokeStart;
         private bool isPlaybackPreview;
+        private enum SelectionOperation
+        {
+            Replace,
+            Add,
+            Subtract
+        }
+
+        private sealed class SelectionSnapshot(Rectangle? region, Bitmap? mask) : IDisposable
+        {
+            public Rectangle? Region { get; } = region;
+            public Bitmap? Mask { get; } = mask;
+
+            public void Dispose() => Mask?.Dispose();
+        }
+
+        private sealed class SelectionHistoryEntry(
+            SelectionSnapshot before,
+            SelectionSnapshot after,
+            long projectRevision) : IDisposable
+        {
+            public SelectionSnapshot Before { get; } = before;
+            public SelectionSnapshot After { get; } = after;
+            public long ProjectRevision { get; } = projectRevision;
+
+            public void Dispose()
+            {
+                Before.Dispose();
+                After.Dispose();
+            }
+        }
+
         public EditorCanvas(PixelProject project) : base(project)
         {
+            Project.EditCommitted += ProjectEditCommitted;
             selectionMarchTimer.Tick += (_, _) =>
             {
                 selectionMarchOffset = (selectionMarchOffset + 1) % 4;
@@ -5009,6 +5314,7 @@ public partial class Form1 : Form
         private void RestoreToolCursor() => UpdateToolCursor();
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal Rectangle? Selection => selection;
+        internal PixelLayer[] SelectedLayers => (PixelLayer[])selectedLayersForMove.Clone();
         internal void SetSelectedLayers(IEnumerable<PixelLayer> layers)
         {
             PixelLayer[] next = layers.Distinct().ToArray();
@@ -5041,6 +5347,101 @@ public partial class Form1 : Form
 
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal Bitmap? SelectionMask => selectionMask;
+        internal bool CanUndoSelection => selectionUndo.Count != 0;
+        internal bool CanRedoSelection => selectionRedo.Count != 0;
+        internal event EventHandler? SelectionHistoryChanged;
+
+        internal bool ShouldUndoSelection(long projectRevision, bool canUndoProject) =>
+            selectionUndo.TryPeek(out SelectionHistoryEntry? entry) &&
+            (!canUndoProject || entry.ProjectRevision >= projectRevision);
+
+        internal bool ShouldRedoSelection(long projectRevision, bool canRedoProject) =>
+            selectionRedo.TryPeek(out SelectionHistoryEntry? entry) &&
+            (!canRedoProject || entry.ProjectRevision <= projectRevision);
+
+        internal void UndoSelection()
+        {
+            SelectionHistoryEntry entry = selectionUndo.Pop();
+            ApplySelectionSnapshot(entry.Before);
+            selectionRedo.Push(entry);
+            SelectionHistoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        internal void RedoSelection()
+        {
+            SelectionHistoryEntry entry = selectionRedo.Pop();
+            ApplySelectionSnapshot(entry.After);
+            selectionUndo.Push(entry);
+            SelectionHistoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void ApplySelectionSnapshot(SelectionSnapshot snapshot)
+        {
+            Bitmap? mask = snapshot.Mask is null ? null : new Bitmap(snapshot.Mask);
+            selectionMask?.Dispose();
+            selectionMask = mask;
+            selection = snapshot.Region;
+            UpdateSelectionAnimation();
+            Invalidate();
+        }
+
+        private SelectionSnapshot CaptureSelectionSnapshot() =>
+            new(selection, selectionMask is null ? null : new Bitmap(selectionMask));
+
+        private void RecordSelectionChange(SelectionSnapshot before, bool undoable)
+        {
+            SelectionSnapshot after = CaptureSelectionSnapshot();
+            if (SelectionSnapshotsEqual(before, after))
+            {
+                before.Dispose();
+                after.Dispose();
+                return;
+            }
+
+            if (!undoable)
+            {
+                before.Dispose();
+                after.Dispose();
+                DisposeSelectionHistory(selectionUndo);
+                DisposeSelectionHistory(selectionRedo);
+                SelectionHistoryChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            Project.DiscardRedoForExternalEdit();
+            selectionUndo.Push(new SelectionHistoryEntry(before, after, Project.Revision));
+            SelectionHistoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private static bool SelectionSnapshotsEqual(SelectionSnapshot first, SelectionSnapshot second)
+        {
+            if (first.Region != second.Region)
+                return false;
+            if (first.Mask is null || second.Mask is null)
+                return first.Mask is null && second.Mask is null;
+            if (first.Mask.Size != second.Mask.Size)
+                return false;
+            return ReadBitmapPixels(first.Mask).AsSpan().SequenceEqual(ReadBitmapPixels(second.Mask));
+        }
+
+        private void ProjectEditCommitted(object? sender, EventArgs e)
+        {
+            DisposeSelectionHistory(selectionRedo);
+        }
+
+        private void DiscardSelectionHistory()
+        {
+            DisposeSelectionHistory(selectionUndo);
+            DisposeSelectionHistory(selectionRedo);
+            SelectionHistoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private static void DisposeSelectionHistory(Stack<SelectionHistoryEntry> history)
+        {
+            while (history.TryPop(out SelectionHistoryEntry? entry))
+                entry.Dispose();
+        }
+
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool ShapeFilled { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -5163,12 +5564,11 @@ public partial class Form1 : Form
 
         protected override void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds)
         {
-            if (movingSelection && !movingWholeLayer && !duplicateSelectionOnMove &&
-                ReferenceEquals(layer, Project.ActiveLayer) &&
-                movingPreview is not null && selection is Rectangle selected)
+            if (floatingSelection && ReferenceEquals(layer, Project.ActiveLayer) &&
+                movingPreview is not null && floatingSelectionOrigin is Rectangle source)
             {
                 float selectionScale = bounds.Width / Project.Width;
-                using GraphicsPath selectedPixels = CreateSelectionPath(selected, bounds, selectionScale);
+                using GraphicsPath selectedPixels = CreateSelectionPath(source, bounds, selectionScale);
                 using var visibleLayer = new Region(bounds);
                 visibleLayer.Exclude(selectedPixels);
                 GraphicsState sourceState = graphics.Save();
@@ -5252,20 +5652,25 @@ public partial class Form1 : Form
             return path;
         }
 
+        private void DrawSelectionRectangleOutline(Graphics graphics, Rectangle selected, RectangleF bounds, float scale)
+        {
+            var outline = new RectangleF(bounds.Left + selected.X * scale, bounds.Top + selected.Y * scale,
+                selected.Width * scale, selected.Height * scale);
+            using var dark = new Pen(Color.Black, 1);
+            using var light = new Pen(Color.White, 1)
+            {
+                DashStyle = DashStyle.Dash,
+                DashOffset = selectionMarchOffset
+            };
+            graphics.DrawRectangle(dark, outline.X, outline.Y, outline.Width, outline.Height);
+            graphics.DrawRectangle(light, outline.X, outline.Y, outline.Width, outline.Height);
+        }
+
         private void DrawSelectionOutline(Graphics graphics, Rectangle selected, RectangleF bounds, float scale)
         {
             if (selectionMask is null)
             {
-                var outline = new RectangleF(bounds.Left + selected.X * scale, bounds.Top + selected.Y * scale,
-                    selected.Width * scale, selected.Height * scale);
-                using var dark = new Pen(Color.Black, 1);
-                using var light = new Pen(Color.White, 1)
-                {
-                    DashStyle = DashStyle.Dash,
-                    DashOffset = selectionMarchOffset
-                };
-                graphics.DrawRectangle(dark, outline.X, outline.Y, outline.Width, outline.Height);
-                graphics.DrawRectangle(light, outline.X, outline.Y, outline.Width, outline.Height);
+                DrawSelectionRectangleOutline(graphics, selected, bounds, scale);
                 return;
             }
 
@@ -5443,7 +5848,7 @@ public partial class Form1 : Form
             if (!IsPlaybackPreview && !movingWholeLayer && selection is Rectangle selected && scale > 0)
             {
                 if (movingSelection) selected.Offset(moveOffset);
-                if (movingSelection && movingPreview is not null)
+                if ((movingSelection || floatingSelection) && movingPreview is not null)
                 {
                     var destination = new RectangleF(bounds.Left + selected.X * scale, bounds.Top + selected.Y * scale,
                         selected.Width * scale, selected.Height * scale);
@@ -5460,20 +5865,60 @@ public partial class Form1 : Form
                 }
                 DrawSelectionOutline(e.Graphics, selected, bounds, scale);
             }
+            if (!IsPlaybackPreview && selectionStart is not null &&
+                selectionOperation != SelectionOperation.Replace && selectionPreview is Rectangle preview &&
+                scale > 0)
+                DrawSelectionRectangleOutline(e.Graphics, preview, bounds, scale);
             if (brushCursorLocation is Point cursorLocation)
                 DrawBrushCursor(e.Graphics, cursorLocation);
         }
 
         internal void SetSelection(Rectangle region)
         {
+            if (!CommitFloatingSelection())
+                return;
             selectionMask?.Dispose();
             selectionMask = null;
             selection = region;
+            DiscardSelectionHistory();
             UpdateSelectionAnimation();
             Invalidate();
         }
 
+        internal void BeginSelection(Point point, Keys modifiers)
+        {
+            if (!CommitFloatingSelection())
+                return;
+            selectionAtDragStart = selection;
+            selectionSnapshotAtDragStart = CaptureSelectionSnapshot();
+            selectionOperation = selection is null
+                ? SelectionOperation.Replace
+                : (modifiers & Keys.Alt) != 0
+                    ? SelectionOperation.Subtract
+                    : (modifiers & Keys.Shift) != 0
+                        ? SelectionOperation.Add
+                        : SelectionOperation.Replace;
+            selectionMaskAtDragStart = selectionOperation != SelectionOperation.Replace && selectionMask is not null
+                ? ReadBitmapPixels(selectionSnapshotAtDragStart.Mask!)
+                : null;
+            selectionPreview = null;
+            selectionMoved = false;
+            selectionStart = point;
+            if (selectionOperation == SelectionOperation.Replace)
+                ClearSelectionState();
+            Capture = true;
+            Invalidate();
+        }
+
         internal void ClearSelection()
+        {
+            if (!CommitFloatingSelection())
+                return;
+            ClearSelectionState();
+            DiscardSelectionHistory();
+        }
+
+        private void ClearSelectionState()
         {
             selectionMask?.Dispose();
             selectionMask = null;
@@ -5482,15 +5927,90 @@ public partial class Form1 : Form
             Invalidate();
         }
 
+        private void ApplySelectionOperation(Rectangle originalSelection, int[]? originalMask, Rectangle operand)
+        {
+            var canvasBounds = new Rectangle(0, 0, Project.Width, Project.Height);
+            Rectangle previousArea = Rectangle.Intersect(originalSelection, canvasBounds);
+            Rectangle operandArea = Rectangle.Intersect(operand, canvasBounds);
+            Rectangle resultBounds = selectionOperation == SelectionOperation.Add
+                ? previousArea.IsEmpty ? operandArea
+                    : operandArea.IsEmpty ? previousArea
+                    : Rectangle.Union(previousArea, operandArea)
+                : previousArea;
+            if (resultBounds.IsEmpty)
+            {
+                ClearSelectionState();
+                return;
+            }
+
+            var resultMask = new Bitmap(resultBounds.Width, resultBounds.Height, PixelFormat.Format32bppArgb);
+            bool anySelected = false;
+            bool allSelected = true;
+            BitmapData data = resultMask.LockBits(new Rectangle(0, 0, resultMask.Width, resultMask.Height),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                var row = new int[resultBounds.Width];
+                for (int y = resultBounds.Top; y < resultBounds.Bottom; y++)
+                {
+                    for (int x = resultBounds.Left; x < resultBounds.Right; x++)
+                    {
+                        bool wasSelected = previousArea.Contains(x, y) &&
+                            (originalMask is null ||
+                                (originalMask[(y - originalSelection.Y) * originalSelection.Width +
+                                    x - originalSelection.X] >> 24) != 0);
+                        bool inOperand = operandArea.Contains(x, y);
+                        bool isSelected = selectionOperation == SelectionOperation.Add
+                            ? wasSelected || inOperand
+                            : wasSelected && !inOperand;
+                        row[x - resultBounds.Left] = isSelected ? Color.White.ToArgb() : 0;
+                        anySelected |= isSelected;
+                        allSelected &= isSelected;
+                    }
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, (y - resultBounds.Top) * data.Stride), row.Length);
+                }
+            }
+            finally
+            {
+                resultMask.UnlockBits(data);
+            }
+
+            if (!anySelected)
+            {
+                resultMask.Dispose();
+                ClearSelectionState();
+                return;
+            }
+
+            selectionMask?.Dispose();
+            selection = resultBounds;
+            selectionMask = allSelected ? null : resultMask;
+            if (allSelected)
+                resultMask.Dispose();
+            UpdateSelectionAnimation();
+            Invalidate();
+        }
+
         internal void NudgeMove(Point offset)
         {
             if (offset == Point.Empty)
                 return;
-            FinishStroke();
+            FinishStrokePreservingFloatingSelection();
             if (selection is not Rectangle selected)
             {
                 Project.MoveLayersContents(GetMovableLayers(activeLayerOnly: false), offset);
                 return;
+            }
+
+            if (!floatingSelection)
+            {
+                if (Project.ActiveLayer.Locked)
+                    throw new InvalidOperationException("Unlock the selected layer before moving pixels.");
+                if (!Project.ActiveLayer.Visible)
+                    throw new InvalidOperationException("Show the selected layer before moving pixels.");
+                if (!StartFloatingSelection(selected))
+                    return;
+                selected = selection!.Value;
             }
 
             long x = (long)selected.X + offset.X;
@@ -5498,7 +6018,6 @@ public partial class Form1 : Form
             if (x < int.MinValue || x > int.MaxValue || y < int.MinValue || y > int.MaxValue)
                 throw new InvalidOperationException("The selected pixels cannot be moved any farther.");
             var destination = new Rectangle((int)x, (int)y, selected.Width, selected.Height);
-            Project.MoveRegion(selected, destination.Location, selectionMask);
             selection = destination;
             UpdateSelectionAnimation();
             Invalidate();
@@ -5508,6 +6027,8 @@ public partial class Form1 : Form
         {
             if (selection is not Rectangle region)
                 throw new InvalidOperationException("Select an area to copy.");
+            if (floatingSelection && movingPreview is not null)
+                return new Bitmap(movingPreview);
             return selectionMask is Bitmap mask
                 ? Project.CopyMaskedRegion(region, mask)
                 : Project.CopyRegionForMove(region);
@@ -5533,7 +6054,7 @@ public partial class Form1 : Form
 
         internal void FitCanvas()
         {
-            FinishStroke();
+            FinishStrokePreservingFloatingSelection();
             fit = true;
             Invalidate();
             ViewChanged?.Invoke(this, EventArgs.Empty);
@@ -5577,7 +6098,7 @@ public partial class Form1 : Form
 
         private void ZoomAtPointer(Point location, Keys modifiers)
         {
-            FinishStroke();
+            FinishStrokePreservingFloatingSelection();
             bool zoomOut = (modifiers & Keys.Alt) != 0;
             SetZoom(Zoom * (zoomOut ? 1 / 1.25f : 1.25f), location);
         }
@@ -5587,7 +6108,7 @@ public partial class Form1 : Form
             base.OnMouseWheel(e);
             if (e.Delta != 0)
             {
-                FinishStroke();
+                FinishStrokePreservingFloatingSelection();
                 SetZoom(Zoom * (float)Math.Pow(1.25, e.Delta / 120.0), e.Location);
             }
         }
@@ -5608,7 +6129,7 @@ public partial class Form1 : Form
             }
             if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && (SpaceDown || IsHand)))
             {
-                FinishStroke();
+                FinishStrokePreservingFloatingSelection();
                 RectangleF bounds = CanvasBounds();
                 zoom = bounds.Width / Project.Width;
                 origin = bounds.Location;
@@ -5630,12 +6151,7 @@ public partial class Form1 : Form
             }
             if (IsSelect)
             {
-                Point selectionPoint = GetClampedPixel(e.Location);
-                ClearSelection();
-                selectionMoved = false;
-                selectionStart = selectionPoint;
-                Capture = true;
-                Invalidate();
+                BeginSelection(GetClampedPixel(e.Location), ModifierKeys);
                 return;
             }
             bool wholeLayer = IsMove && selection is null;
@@ -5658,10 +6174,15 @@ public partial class Form1 : Form
             if (IsMove)
             {
                 Keys modifiers = ModifierKeys;
+                if (floatingSelection && (modifiers & Keys.Control) != 0 &&
+                    !CommitFloatingSelection())
+                    return;
                 AutoSelectLayerAt(point, modifiers);
                 BeginMove(point, (modifiers & Keys.Alt) != 0);
                 return;
             }
+            if (floatingSelection && !CommitFloatingSelection())
+                return;
             if (!Project.ActiveLayer.Visible)
             {
                 MessageBox.Show(this, "Show the selected layer before drawing.", "Layer Hidden",
@@ -5699,7 +6220,7 @@ public partial class Form1 : Form
             previous = point;
             pencilStrokeStart = IsPencil ? point : null;
             if (IsPencil) lastPencilPoint = point;
-            Project.DrawLine(point, point, brushSize);
+            Project.DrawLine(point, point, brushSize, selection, selectionMask);
         }
 
         internal void BeginMove(Point point, bool altDrag)
@@ -5743,34 +6264,22 @@ public partial class Form1 : Form
             }
             if (!wholeLayer)
             {
+                if (floatingSelection && altDrag && !CommitFloatingSelection())
+                    return;
                 ClearMovingLayerPreviews();
-                if (selectionMask is Bitmap mask)
+                if (floatingSelection)
                 {
-                    movingPreview = Project.CopyMaskedRegion(selected, mask);
+                    if (movingPreview is null)
+                        throw new InvalidOperationException("The floating selection preview is missing.");
                 }
-                else
+                else if (altDrag)
                 {
-                    Bitmap? preview = Project.CopyOpaqueRegion(selected, out Rectangle contentBounds);
-                    if (preview is null)
-                    {
-                        selection = null;
-                        UpdateSelectionAnimation();
-                        Invalidate();
+                    if (!CreateMovePreview(selected))
                         return;
-                    }
-                    try
-                    {
-                        selectionMask = CreateSelectionMask(preview);
-                    }
-                    catch
-                    {
-                        preview.Dispose();
-                        throw;
-                    }
-                    selected = contentBounds;
-                    selection = contentBounds;
-                    UpdateSelectionAnimation();
-                    movingPreview = preview;
+                }
+                else if (!StartFloatingSelection(selected))
+                {
+                    return;
                 }
             }
             else
@@ -5803,6 +6312,74 @@ public partial class Form1 : Form
             Capture = true;
         }
 
+        private bool StartFloatingSelection(Rectangle selected)
+        {
+            if (!CreateMovePreview(selected))
+                return false;
+            floatingSelectionOrigin = selection;
+            floatingSelection = true;
+            return true;
+        }
+
+        private bool CreateMovePreview(Rectangle selected)
+        {
+            if (selectionMask is Bitmap mask)
+            {
+                movingPreview = Project.CopyMaskedRegion(selected, mask);
+                return true;
+            }
+
+            Bitmap? preview = Project.CopyOpaqueRegion(selected, out Rectangle contentBounds);
+            if (preview is null)
+            {
+                selection = null;
+                UpdateSelectionAnimation();
+                Invalidate();
+                return false;
+            }
+            try
+            {
+                selectionMask = CreateSelectionMask(preview);
+            }
+            catch
+            {
+                preview.Dispose();
+                throw;
+            }
+            selected = contentBounds;
+            selection = contentBounds;
+            UpdateSelectionAnimation();
+            movingPreview = preview;
+            return true;
+        }
+
+        private bool CommitFloatingSelection()
+        {
+            if (!floatingSelection)
+                return true;
+            if (floatingSelectionOrigin is not Rectangle source || selection is not Rectangle destination)
+                throw new InvalidOperationException("The floating selection has no valid source or destination.");
+
+            try
+            {
+                Project.MoveRegion(source, destination.Location, selectionMask);
+            }
+            catch (InvalidOperationException exception)
+            {
+                MessageBox.Show(this, exception.Message, "Move",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            floatingSelection = false;
+            floatingSelectionOrigin = null;
+            movingPreview?.Dispose();
+            movingPreview = null;
+            UpdateSelectionAnimation();
+            Invalidate();
+            return true;
+        }
+
         protected override void OnMouseMove(MouseEventArgs e)
         {
             if (brushCursorLocation != e.Location)
@@ -5825,8 +6402,10 @@ public partial class Form1 : Form
                 if (end != selectionAnchor)
                 {
                     selectionMoved = true;
-                    selection = Rectangle.FromLTRB(Math.Min(selectionAnchor.X, end.X), Math.Min(selectionAnchor.Y, end.Y),
+                    selectionPreview = Rectangle.FromLTRB(Math.Min(selectionAnchor.X, end.X), Math.Min(selectionAnchor.Y, end.Y),
                         Math.Max(selectionAnchor.X, end.X) + 1, Math.Max(selectionAnchor.Y, end.Y) + 1);
+                    if (selectionOperation == SelectionOperation.Replace)
+                        selection = selectionPreview;
                     UpdateSelectionAnimation();
                 }
                 Invalidate();
@@ -5867,7 +6446,7 @@ public partial class Form1 : Form
                 point = SnapPoint(point);
                 if (IsPencil && (ModifierKeys & Keys.Shift) != 0 && pencilStrokeStart is Point start)
                     point = ConstrainPencilPoint(start, point);
-                Project.DrawLine(previous ?? point, point, brushSize);
+                Project.DrawLine(previous ?? point, point, brushSize, selection, selectionMask);
                 previous = point;
                 if (IsPencil) lastPencilPoint = point;
             }
@@ -5936,8 +6515,15 @@ public partial class Form1 : Form
             {
                 Cursor = Cursors.Default;
                 FinishStroke();
+                Project.EditCommitted -= ProjectEditCommitted;
                 selectionMarchTimer.Stop();
                 selectionMarchTimer.Dispose();
+                selectionSnapshotAtDragStart?.Dispose();
+                selectionSnapshotAtDragStart = null;
+                while (selectionUndo.TryPop(out SelectionHistoryEntry? undoEntry))
+                    undoEntry.Dispose();
+                while (selectionRedo.TryPop(out SelectionHistoryEntry? redoEntry))
+                    redoEntry.Dispose();
                 selectionMask?.Dispose();
                 selectionMask = null;
                 movingPreview?.Dispose();
@@ -5947,16 +6533,52 @@ public partial class Form1 : Form
             base.Dispose(disposing);
         }
 
-        public void FinishStroke()
+        public void FinishStroke() => FinishStrokeCore(commitFloatingSelection: true);
+
+        internal void FinishStrokePreservingFloatingSelection() =>
+            FinishStrokeCore(commitFloatingSelection: false);
+
+        private void FinishStrokeCore(bool commitFloatingSelection)
         {
             if (selectionStart is not null)
             {
                 selectionStart = null;
-                if (!selectionMoved) selection = null;
-                selectionMoved = false;
-                UpdateSelectionAnimation();
-                Capture = false;
-                Invalidate();
+                SelectionSnapshot? before = selectionSnapshotAtDragStart;
+                selectionSnapshotAtDragStart = null;
+                try
+                {
+                    if (!selectionMoved)
+                    {
+                        if (selectionOperation == SelectionOperation.Replace)
+                            ClearSelectionState();
+                    }
+                    else if (selectionOperation != SelectionOperation.Replace &&
+                        selectionAtDragStart is Rectangle originalSelection &&
+                        selectionPreview is Rectangle operand)
+                    {
+                        ApplySelectionOperation(originalSelection, selectionMaskAtDragStart, operand);
+                    }
+
+                    if (before is not null)
+                    {
+                        SelectionSnapshot committedBefore = before;
+                        before = null;
+                        RecordSelectionChange(committedBefore,
+                            selectionOperation != SelectionOperation.Replace);
+                    }
+                }
+                finally
+                {
+                    before?.Dispose();
+                    selectionMoved = false;
+                    selectionAtDragStart = null;
+                    selectionMaskAtDragStart = null;
+                    selectionPreview = null;
+                    selectionOperation = SelectionOperation.Replace;
+                    UpdateSelectionAnimation();
+                    Capture = false;
+                    Invalidate();
+                }
                 return;
             }
             if (movingSelection && selection is Rectangle selected)
@@ -5967,6 +6589,14 @@ public partial class Form1 : Form
                 movingSelection = false;
                 Capture = false;
                 Point destination = new(selected.X + moveOffset.X, selected.Y + moveOffset.Y);
+                if (!moveWholeLayer && !duplicateSelection && floatingSelection)
+                {
+                    selection = new Rectangle(destination, selected.Size);
+                    moveOffset = Point.Empty;
+                    UpdateSelectionAnimation();
+                    Invalidate();
+                    return;
+                }
                 try
                 {
                     if (moveWholeLayer)
@@ -5998,6 +6628,8 @@ public partial class Form1 : Form
                 Invalidate();
                 return;
             }
+            if (floatingSelection && commitFloatingSelection && !CommitFloatingSelection())
+                return;
             if (lineStart is Point start)
             {
                 Point end = lineEnd;
@@ -6033,7 +6665,7 @@ public partial class Form1 : Form
                 return false;
 
             Project.BeginStroke(DrawingColor);
-            Project.DrawLine(start, point, brushSize);
+            Project.DrawLine(start, point, brushSize, selection, selectionMask);
             Project.EndStroke();
             lastPencilPoint = point;
             return true;

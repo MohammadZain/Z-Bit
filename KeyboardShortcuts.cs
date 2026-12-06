@@ -221,7 +221,7 @@ internal static class ShortcutCommandRegistry
         new("tool.line", "Tools", "Line", ShortcutContext.Canvas, null),
         new("tool.rectangle", "Tools", "Rectangle", ShortcutContext.Canvas, null),
         new("tool.ellipse", "Tools", "Ellipse", ShortcutContext.Canvas, null),
-        new("tool.selection", "Tools", "Selection", ShortcutContext.Canvas, Binding(Keys.M)),
+        new("tool.selection", "Tools", "Selection", ShortcutContext.Canvas, Binding(Keys.Q)),
         new("tool.move", "Tools", "Move", ShortcutContext.Canvas, Binding(Keys.V)),
         new("tool.hand", "Tools", "Hand / Pan", ShortcutContext.Canvas, Binding(Keys.H)),
         new("tool.zoom", "Tools", "Zoom", ShortcutContext.Canvas, Binding(Keys.Z)),
