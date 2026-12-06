@@ -808,27 +808,146 @@ internal sealed class PixelProject : IDisposable
         MoveLayersContents([activeLayer], offset);
     }
 
-    internal void MoveLayersContents(IEnumerable<PixelLayer> targetLayers, Point offset)
+    internal Rectangle? GetLayerContentBounds(PixelLayer layer)
     {
         EnsureNoStroke();
+        if (!layers.Contains(layer))
+            throw new ArgumentException("The layer does not belong to this project.", nameof(layer));
+
+        int left = Width;
+        int top = Height;
+        long right = -1;
+        long bottom = -1;
+        void IncludePixel(long x, long y, int color)
+        {
+            if ((color >> 24) == 0) return;
+            if (x < int.MinValue || x > int.MaxValue || y < int.MinValue || y > int.MaxValue)
+                throw new InvalidOperationException("Layer content exceeds the supported alignment range.");
+            left = Math.Min(left, (int)x);
+            top = Math.Min(top, (int)y);
+            right = Math.Max(right, x);
+            bottom = Math.Max(bottom, y);
+        }
+
+        int[] pixels = ReadBitmapPixels(layer.Image);
+        for (int y = 0; y < Height; y++)
+            for (int x = 0; x < Width; x++)
+                IncludePixel(x, y, pixels[y * Width + x]);
+        foreach (var (tile, tilePixels) in layer.OffCanvasTiles)
+        {
+            long tileLeft = (long)tile.X * PixelLayer.TileSize;
+            long tileTop = (long)tile.Y * PixelLayer.TileSize;
+            for (int y = 0; y < PixelLayer.TileSize; y++)
+                for (int x = 0; x < PixelLayer.TileSize; x++)
+                    IncludePixel(tileLeft + x, tileTop + y,
+                        tilePixels[y * PixelLayer.TileSize + x]);
+        }
+
+        if (right < left) return null;
+        long width = right - left + 1;
+        long height = bottom - top + 1;
+        if (width > int.MaxValue || height > int.MaxValue)
+            throw new InvalidOperationException("Layer content exceeds the supported alignment range.");
+        return new Rectangle(left, top, (int)width, (int)height);
+    }
+
+    internal void AlignLayers(IEnumerable<PixelLayer> selectedLayers, bool horizontal, bool vertical)
+    {
+        EnsureNoStroke();
+        ArgumentNullException.ThrowIfNull(selectedLayers);
+        if (!horizontal && !vertical)
+            throw new ArgumentException("Choose at least one alignment direction.", nameof(horizontal));
+
+        PixelLayer[] selected = selectedLayers.Distinct().ToArray();
+        if (selected.Any(layer => !layers.Contains(layer)))
+            throw new ArgumentException("A selected layer does not belong to this project.", nameof(selectedLayers));
+        if (selected.Length < 2) return;
+
+        var contentBounds = selected.ToDictionary(layer => layer, GetLayerContentBounds);
+        PixelLayer? lockedReference = selected.FirstOrDefault(layer =>
+            layer.Locked && ReferenceEquals(layer, activeLayer)) ??
+            selected.FirstOrDefault(layer => layer.Locked);
+        PixelLayer[] movable = selected.Where(layer =>
+            !layer.Locked && layer.Visible && contentBounds[layer] is not null).ToArray();
+        if (movable.Length == 0) return;
+
+        double targetX;
+        double targetY;
+        if (lockedReference is PixelLayer reference)
+        {
+            if (contentBounds[reference] is not Rectangle referenceBounds)
+                throw new InvalidOperationException("The locked reference layer has no pixels to align to.");
+            targetX = referenceBounds.X + referenceBounds.Width / 2.0;
+            targetY = referenceBounds.Y + referenceBounds.Height / 2.0;
+        }
+        else
+        {
+            PixelLayer[] group = selected.Where(layer =>
+                !layer.Locked && layer.Visible && contentBounds[layer] is not null).ToArray();
+            if (group.Length < 2) return;
+            targetX = group.Average(layer =>
+            {
+                Rectangle bounds = contentBounds[layer]!.Value;
+                return bounds.X + bounds.Width / 2.0;
+            });
+            targetY = group.Average(layer =>
+            {
+                Rectangle bounds = contentBounds[layer]!.Value;
+                return bounds.Y + bounds.Height / 2.0;
+            });
+        }
+
+        var offsets = new Dictionary<PixelLayer, Point>();
+        foreach (PixelLayer layer in movable)
+        {
+            Rectangle bounds = contentBounds[layer]!.Value;
+            double centerX = bounds.X + bounds.Width / 2.0;
+            double centerY = bounds.Y + bounds.Height / 2.0;
+            int offsetX = horizontal ? GetAlignmentOffset(targetX - centerX) : 0;
+            int offsetY = vertical ? GetAlignmentOffset(targetY - centerY) : 0;
+            if (offsetX != 0 || offsetY != 0)
+                offsets.Add(layer, new Point(offsetX, offsetY));
+        }
+        MoveLayersContents(offsets);
+    }
+
+    private static int GetAlignmentOffset(double difference)
+    {
+        double rounded = Math.Round(difference, MidpointRounding.AwayFromZero);
+        if (rounded < int.MinValue || rounded > int.MaxValue)
+            throw new InvalidOperationException("The layers cannot be aligned within the supported coordinate range.");
+        return (int)rounded;
+    }
+
+    internal void MoveLayersContents(IEnumerable<PixelLayer> targetLayers, Point offset)
+    {
         ArgumentNullException.ThrowIfNull(targetLayers);
-        PixelLayer[] uniqueLayers = targetLayers.Distinct().ToArray();
-        foreach (PixelLayer layer in uniqueLayers)
+        var offsets = targetLayers.Distinct().ToDictionary(layer => layer, _ => offset);
+        MoveLayersContents(offsets);
+    }
+
+    internal void MoveLayersContents(IReadOnlyDictionary<PixelLayer, Point> targetOffsets)
+    {
+        EnsureNoStroke();
+        ArgumentNullException.ThrowIfNull(targetOffsets);
+        KeyValuePair<PixelLayer, Point>[] moves = targetOffsets.ToArray();
+        foreach (var (layer, _) in moves)
         {
             if (!layers.Contains(layer))
-                throw new ArgumentException("A layer to move does not belong to this project.", nameof(targetLayers));
+                throw new ArgumentException("A layer to move does not belong to this project.", nameof(targetOffsets));
             if (layer.Locked)
                 throw new InvalidOperationException("Unlock selected layers before moving them.");
             if (!layer.Visible)
                 throw new InvalidOperationException("Show selected layers before moving them.");
         }
-        if (offset == Point.Empty || uniqueLayers.Length == 0) return;
+        if (moves.Length == 0 || moves.All(move => move.Value == Point.Empty)) return;
 
         var edits = new List<LayerMoveEdit>();
         long beforeRevision = revision;
         long afterRevision = nextRevision;
-        foreach (PixelLayer layer in uniqueLayers)
+        foreach (var (layer, offset) in moves)
         {
+            if (offset == Point.Empty) continue;
             LayerMoveEdit? edit = CreateLayerMoveEdit(layer, offset, beforeRevision, afterRevision + 1);
             if (edit is null) continue;
             edits.Add(edit);

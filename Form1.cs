@@ -36,6 +36,7 @@ public partial class Form1 : Form
     private bool recoveryStoreAvailable = true;
     private bool paletteStoreAvailable = true;
     private bool workspacePreferencesAvailable = true;
+    private bool suppressBareAltMenuActivation;
     private EditorCanvas? activeCanvas;
     private WorkspaceDockManager? activeDockManager;
     private int nextProjectNumber = 1;
@@ -49,6 +50,21 @@ public partial class Form1 : Form
         new PaletteStore(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Zbit", "palette.json")))
     {
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WmSysCommand = 0x0112;
+        const long ScKeyMenu = 0xF100;
+        if (m.Msg == WmSysCommand &&
+            (m.WParam.ToInt64() & 0xFFF0L) == ScKeyMenu &&
+            m.LParam == IntPtr.Zero &&
+            suppressBareAltMenuActivation)
+        {
+            suppressBareAltMenuActivation = false;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     internal Form1(RecentProjectStore recentStore) : this(recentStore,
@@ -1125,6 +1141,18 @@ public partial class Form1 : Form
         snapMode.Items.AddRange(["Snap: Off", "Pixel", "Tile", "Subdivision"]);
         var gridSettingsButton = CreateButton("Grid...");
         gridSettingsButton.AutoSize = true;
+        var alignHorizontalButton = CreateButton("Align H");
+        alignHorizontalButton.AutoSize = true;
+        alignHorizontalButton.Enabled = false;
+        alignHorizontalButton.AccessibleName = "Align selected layers horizontally";
+        alignHorizontalButton.AccessibleDescription = "Align the horizontal centers of selected layers.";
+        toolTip.SetToolTip(alignHorizontalButton, alignHorizontalButton.AccessibleDescription);
+        var alignVerticalButton = CreateButton("Align V");
+        alignVerticalButton.AutoSize = true;
+        alignVerticalButton.Enabled = false;
+        alignVerticalButton.AccessibleName = "Align selected layers vertically";
+        alignVerticalButton.AccessibleDescription = "Align the vertical centers of selected layers.";
+        toolTip.SetToolTip(alignVerticalButton, alignVerticalButton.AccessibleDescription);
         foreach (Button button in new[] { actualSize, fitCanvas })
         {
             button.AutoSize = true;
@@ -1396,6 +1424,9 @@ public partial class Form1 : Form
         header.Controls.Add(isometricGrid);
         header.Controls.Add(snapMode);
         header.Controls.Add(gridSettingsButton);
+        AddToolbarSeparator();
+        header.Controls.Add(alignHorizontalButton);
+        header.Controls.Add(alignVerticalButton);
         AddToolbarSeparator();
         header.Controls.Add(autoSelect);
         header.Controls.Add(brushSizeLabel);
@@ -2600,6 +2631,13 @@ public partial class Form1 : Form
                     mergeLayer.Enabled = index > 0 && project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
                         project.Layers[index - 1].Visible && !project.Layers[index - 1].Locked;
                 }
+                PixelLayer[] selectedForAlignment = selectedLayers
+                    .Where(project.Layers.Contains).ToArray();
+                int movableAlignmentCount = selectedForAlignment.Count(layer => !layer.Locked && layer.Visible);
+                bool hasLockedReference = selectedForAlignment.Any(layer => layer.Locked);
+                bool alignmentAvailable = movableAlignmentCount > 0 &&
+                    (hasLockedReference || movableAlignmentCount > 1);
+                alignHorizontalButton.Enabled = alignVerticalButton.Enabled = alignmentAvailable;
             }
             finally { updatingLayers = false; }
         }
@@ -2612,6 +2650,10 @@ public partial class Form1 : Form
                 MessageBox.Show(this, exception.Message, "Layers", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
+        alignHorizontalButton.Click += (_, _) =>
+            RunLayerAction(() => project.AlignLayers(canvas.SelectedLayers, horizontal: true, vertical: false));
+        alignVerticalButton.Click += (_, _) =>
+            RunLayerAction(() => project.AlignLayers(canvas.SelectedLayers, horizontal: false, vertical: true));
         canvas.AutoSelectLayerRequested += (layer, modifiers) =>
         {
             bool additive = (modifiers & (Keys.Control | Keys.Shift)) == (Keys.Control | Keys.Shift);
@@ -3414,6 +3456,10 @@ public partial class Form1 : Form
 
         KeyEventHandler shortcuts = (sender, e) =>
         {
+            if (e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu)
+                suppressBareAltMenuActivation = !e.Control && !e.Shift;
+            else if (e.Alt)
+                suppressBareAltMenuActivation = false;
             if (e.KeyCode is Keys.ControlKey or Keys.LControlKey or Keys.RControlKey)
                 UpdateAutoSelectMode(true);
             if (e.Alt || e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu)
@@ -3634,6 +3680,7 @@ public partial class Form1 : Form
         };
         EventHandler deactivate = (_, _) =>
         {
+            suppressBareAltMenuActivation = false;
             canvas.SpaceDown = false;
             SetZoomModifierIcon(false);
             RestoreTemporaryEyedropper();

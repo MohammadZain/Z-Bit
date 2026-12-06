@@ -490,6 +490,44 @@ using (var project = new PixelProject("Move whole layer", 4, 3))
     catch (InvalidOperationException) { }
 }
 
+using (var project = new PixelProject("Align selected layers", 10, 8))
+{
+    PixelLayer first = project.ActiveLayer;
+    first.Image.SetPixel(1, 1, Color.Red);
+    project.AddLayer();
+    PixelLayer second = project.ActiveLayer;
+    second.Image.SetPixel(7, 5, Color.Blue);
+    project.AlignLayers([first, second], horizontal: true, vertical: true);
+    Check(first.Image.GetPixel(4, 3).ToArgb() == Color.Red.ToArgb() &&
+        second.Image.GetPixel(4, 3).ToArgb() == Color.Blue.ToArgb(),
+        "Selected unlocked layers were not centered with each other.");
+    project.Undo();
+    Check(first.Image.GetPixel(1, 1).ToArgb() == Color.Red.ToArgb() &&
+        second.Image.GetPixel(7, 5).ToArgb() == Color.Blue.ToArgb(),
+        "Undo did not reverse alignment of selected layers.");
+    project.Redo();
+    Check(first.Image.GetPixel(4, 3).ToArgb() == Color.Red.ToArgb() &&
+        second.Image.GetPixel(4, 3).ToArgb() == Color.Blue.ToArgb(),
+        "Redo did not restore alignment of selected layers.");
+}
+
+using (var project = new PixelProject("Align to locked layer", 12, 8))
+{
+    PixelLayer reference = project.ActiveLayer;
+    reference.Image.SetPixel(2, 1, Color.Red);
+    project.AddLayer();
+    PixelLayer movable = project.ActiveLayer;
+    movable.Image.SetPixel(9, 6, Color.Blue);
+    project.SetLayerLocked(reference, true);
+    project.AlignLayers([reference, movable], horizontal: true, vertical: true);
+    Check(reference.Locked && reference.Image.GetPixel(2, 1).ToArgb() == Color.Red.ToArgb() &&
+        movable.Image.GetPixel(2, 1).ToArgb() == Color.Blue.ToArgb(),
+        "An unlocked selected layer did not align to the selected locked layer.");
+    project.Undo();
+    Check(movable.Image.GetPixel(9, 6).ToArgb() == Color.Blue.ToArgb(),
+        "Undo did not restore a layer aligned to a locked reference.");
+}
+
 using (var project = new PixelProject("Off-canvas move", 4, 3))
 {
     project.Image.SetPixel(0, 0, Color.Red);
@@ -1211,6 +1249,13 @@ try
         Check(altUp.SuppressKeyPress &&
             (bool)canvasType.GetProperty("IsPencil", flags)!.GetValue(canvas)!,
             "Releasing Alt did not restore the Pencil tool.");
+        var suppressAltMenuField = typeof(Form1).GetField("suppressBareAltMenuActivation", flags)!;
+        Check((bool)suppressAltMenuField.GetValue(moveForm)!,
+            "Releasing bare Alt did not retain the menu-suppression state.");
+        Message bareAltMenuCommand = Message.Create(moveForm.Handle, 0x0112, (IntPtr)0xF100, IntPtr.Zero);
+        typeof(Form1).GetMethod("WndProc", flags)!.Invoke(moveForm, [bareAltMenuCommand]);
+        Check(!(bool)suppressAltMenuField.GetValue(moveForm)! && !editorMenuStrip.Focused,
+            "The bare Alt system command activated the menu strip.");
         CheckToolShortcut(Keys.V, "IsMove");
 
         PixelLayer bottomLayer = moveProject.ActiveLayer;
@@ -2143,6 +2188,13 @@ try
             .Invoke(layerUiForm, [layerUiProject]);
         Application.DoEvents();
         Control[] controls = ControlsWithin(layerUiForm).ToArray();
+        Button alignHorizontalButton = controls.OfType<Button>().Single(button =>
+            button.AccessibleName == "Align selected layers horizontally");
+        Button alignVerticalButton = controls.OfType<Button>().Single(button =>
+            button.AccessibleName == "Align selected layers vertically");
+        Check(alignHorizontalButton.Text == "Align H" && alignVerticalButton.Text == "Align V" &&
+            !alignHorizontalButton.Enabled && !alignVerticalButton.Enabled,
+            "The top toolbar alignment controls are missing or enabled without multiple selected layers.");
         var previewPanel = (FlowLayoutPanel)controls.Single(control =>
             control.AccessibleName == "Preview panel");
         var layersPanel = (FlowLayoutPanel)controls.Single(control =>
