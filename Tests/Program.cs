@@ -1029,6 +1029,21 @@ try
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(recentForm, null);
         Control[] mainMenuControls = ControlsWithin(recentForm).ToArray();
+        TableLayoutPanel recentProjectCard = mainMenuControls.OfType<TableLayoutPanel>()
+            .Single(panel => panel.AccessibleName == "Recent project Saved Project");
+        Control recentThumbnail = mainMenuControls.Single(control =>
+            control.AccessibleName == "Canvas preview for Saved Project");
+        Label recentTitle = mainMenuControls.OfType<Label>().Single(label =>
+            label.AccessibleName == "Open project Saved Project");
+        Label recentEdited = mainMenuControls.OfType<Label>().Single(label => label.Text == "just now");
+        recentProjectCard.PerformLayout();
+        Check(recentThumbnail.Left == recentTitle.Left &&
+            recentThumbnail.Left == recentEdited.Left &&
+            recentThumbnail.Width == recentProjectCard.ClientSize.Width &&
+            recentThumbnail.Width == recentTitle.Width &&
+            recentThumbnail.Width == recentEdited.Width &&
+            recentThumbnail.Left + recentThumbnail.Width / 2 == recentProjectCard.ClientSize.Width / 2,
+            "Recent project thumbnail and labels are not aligned within the card.");
         Panel mainMenuSidebar = mainMenuControls.OfType<Panel>()
             .Single(panel => panel.AccessibleName == "Main menu sidebar");
         TableLayoutPanel mainMenuContent = mainMenuControls.OfType<TableLayoutPanel>()
@@ -1060,6 +1075,10 @@ try
                 label.AccessibleName == "Open project Saved Project") &&
             mainMenuControls.All(control => control.AccessibleName != "Open project Unsaved Draft"),
             "The recent-project list includes unsaved projects or omits saved projects.");
+        Check(mainMenuControls.OfType<Label>().Where(label =>
+                label.AccessibleName == "Open project Saved Project" || label.Text == "just now")
+                .All(label => label.TextAlign == ContentAlignment.MiddleCenter),
+            "Recent project card text is not centered beneath its thumbnail.");
         TextBox recentFilter = mainMenuControls.OfType<TextBox>()
             .Single(textBox => textBox.AccessibleName == "Filter recent projects");
         recentFilter.Text = "no matching project";
@@ -1383,14 +1402,23 @@ try
         Rectangle selected = (Rectangle)canvasType.GetProperty("Selection", flags)!.GetValue(canvas)!;
         Check(selected.X == 0 && selected.Right == 5,
             "A rectangular selection could not be dragged in from outside the canvas.");
-        canvasType.GetProperty("IsSelect", flags)!.SetValue(canvas, false);
-        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
         Point selectionInterior = ScreenPointForPixel(2, selectionRow + 1);
-        mouseDown.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, selectionInterior.X, selectionInterior.Y, 0)]);
-        mouseUp.Invoke(canvas, [new MouseEventArgs(MouseButtons.Left, 1, selectionInterior.X, selectionInterior.Y, 0)]);
+        canvas.Focus();
+        var selectToolNudge = new KeyEventArgs(Keys.Right);
+        formKeyDown.Invoke(moveForm, [selectToolNudge]);
+        Check(selectToolNudge.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsMove", flags)!.GetValue(canvas)! &&
+            !(bool)canvasType.GetProperty("IsSelect", flags)!.GetValue(canvas)! &&
+            canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle autoMovedSelection &&
+            autoMovedSelection == new Rectangle(2, selectionRow, 3, 3) &&
+            moveProject.Image.GetPixel(1, selectionRow).ToArgb() == Color.Red.ToArgb(),
+            "Arrow-key nudging with the Select tool did not switch to Move and start moving the selection.");
+        canvas.Focus();
+        formKeyDown.Invoke(moveForm, [new KeyEventArgs(Keys.Left)]);
         selected = (Rectangle)canvasType.GetProperty("Selection", flags)!.GetValue(canvas)!;
-        Check(selected == new Rectangle(1, selectionRow, 3, 3),
-            $"Starting to move a rectangular selection did not trim transparent margins; got {selected}.");
+        Check(selected == new Rectangle(1, selectionRow, 3, 3) &&
+            (bool)canvasType.GetProperty("IsMove", flags)!.GetValue(canvas)!,
+            $"The Left arrow did not return the automatically moved selection to its trimmed bounds; got {selected}.");
         var selectionMask = (Bitmap)canvasType.GetProperty("SelectionMask", flags)!.GetValue(canvas)!;
         Check(selectionMask.GetPixel(0, 0).A != 0 && selectionMask.GetPixel(1, 1).A != 0 &&
             selectionMask.GetPixel(2, 2).A != 0 && selectionMask.GetPixel(0, 1).A == 0,
@@ -1657,6 +1685,34 @@ try
                 expandableTool.ForeColor.ToArgb(),
                 $"The {expandableTool.AccessibleName} tool did not render its expandable marker.");
         }
+        foreach (string actionName in new[]
+            {
+                "Add layer", "Duplicate layer", "Rename layer", "Delete layer",
+                "Layer up", "Layer down", "Merge layer"
+            })
+        {
+            var layerActionButton = (Button)ControlsWithin(moveForm).Single(control =>
+                control.AccessibleName == actionName);
+            Check(layerActionButton.Size == new Size(27, 27) && layerActionButton.Text.Length == 0 &&
+                layerActionButton.ImageAlign == ContentAlignment.MiddleCenter &&
+                layerActionButton.Image is Bitmap layerActionIcon &&
+                layerActionIcon.Size == new Size(20, 20) &&
+                Enumerable.Range(0, layerActionIcon.Width)
+                    .SelectMany(x => Enumerable.Range(0, layerActionIcon.Height)
+                        .Select(y => layerActionIcon.GetPixel(x, y)))
+                    .Any(color => color.A > 0),
+                $"{actionName} did not have a square button with a centered icon.");
+        }
+        var loadToolbarImage = typeof(Form1).GetMethod("LoadToolbarImage",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        using Bitmap layerUpIcon = (Bitmap)loadToolbarImage.Invoke(null, ["layer-up"])!;
+        using Bitmap layerDownIcon = (Bitmap)loadToolbarImage.Invoke(null, ["layer-down"])!;
+        Check(layerUpIcon.Width == layerDownIcon.Width && layerUpIcon.Height == layerDownIcon.Height &&
+            Enumerable.Range(0, layerUpIcon.Width).All(x =>
+                Enumerable.Range(0, layerUpIcon.Height).All(y =>
+                    layerUpIcon.GetPixel(x, y).ToArgb() ==
+                    layerDownIcon.GetPixel(x, layerDownIcon.Height - 1 - y).ToArgb())),
+            "The Layer Down icon was not a vertical flip of the Layer Up icon.");
         var cropExtendButton = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Crop/Extend Tool");
         Check(cropExtendButton.Parent?.Controls.Count == 12 &&
@@ -2304,13 +2360,49 @@ try
             button.AccessibleName == "Align selected layers horizontally");
         Button alignVerticalButton = controls.OfType<Button>().Single(button =>
             button.AccessibleName == "Align selected layers vertically");
-        Check(alignHorizontalButton.Text == "Align H" && alignVerticalButton.Text == "Align V" &&
+        Check(alignHorizontalButton.Size == new Size(27, 27) &&
+            alignVerticalButton.Size == alignHorizontalButton.Size &&
+            alignHorizontalButton.Text.Length == 0 &&
+            alignHorizontalButton.Image is Bitmap alignHorizontalIcon &&
+            alignHorizontalIcon.Size == new Size(20, 20) &&
+            Enumerable.Range(0, alignHorizontalIcon.Width)
+                .SelectMany(x => Enumerable.Range(0, alignHorizontalIcon.Height)
+                    .Select(y => alignHorizontalIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0) &&
+            alignVerticalButton.Text.Length == 0 &&
+            alignVerticalButton.Image is Bitmap alignVerticalIcon &&
+            alignVerticalIcon.Size == new Size(20, 20) &&
+            Enumerable.Range(0, alignVerticalIcon.Width)
+                .SelectMany(x => Enumerable.Range(0, alignVerticalIcon.Height)
+                    .Select(y => alignVerticalIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0) &&
             !alignHorizontalButton.Enabled && !alignVerticalButton.Enabled,
             "The top toolbar alignment controls are missing or enabled without multiple selected layers.");
+        alignHorizontalButton.Enabled = true;
+        alignVerticalButton.Enabled = true;
+        var loadAlignmentIcon = typeof(Form1).GetMethod("LoadToolbarImage",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        using Bitmap expectedHorizontalButtonIcon =
+            (Bitmap)loadAlignmentIcon.Invoke(null, ["align-vertical"])!;
+        using Bitmap expectedVerticalButtonIcon =
+            (Bitmap)loadAlignmentIcon.Invoke(null, ["align-horizontal"])!;
+        bool MatchesIcon(Image? actual, Bitmap expected) =>
+            actual is Bitmap bitmap && bitmap.Size == expected.Size &&
+            Enumerable.Range(0, bitmap.Width).All(x =>
+                Enumerable.Range(0, bitmap.Height).All(y =>
+                    bitmap.GetPixel(x, y).ToArgb() == expected.GetPixel(x, y).ToArgb()));
+        bool alignmentIconsSwapped = MatchesIcon(alignHorizontalButton.Image, expectedHorizontalButtonIcon) &&
+            MatchesIcon(alignVerticalButton.Image, expectedVerticalButtonIcon);
+        alignHorizontalButton.Enabled = false;
+        alignVerticalButton.Enabled = false;
+        Check(alignmentIconsSwapped,
+            "The Align Horizontal and Align Vertical icons were not swapped.");
         var previewPanel = (FlowLayoutPanel)controls.Single(control =>
             control.AccessibleName == "Preview panel");
-        var layersPanel = (FlowLayoutPanel)controls.Single(control =>
+        var layersPanel = (TableLayoutPanel)controls.Single(control =>
             control.AccessibleName == "Layers panel");
+        var layersContent = (FlowLayoutPanel)controls.Single(control =>
+            control.AccessibleName == "Layers panel contents");
         var workspaceLayout = controls.OfType<TableLayoutPanel>()
             .Single(control => control.ColumnCount == 4 && control.RowCount == 2);
         Control layersDock = workspaceLayout.GetControlFromPosition(2, 0)!;
@@ -2321,29 +2413,37 @@ try
             "The Layers panel is not docked immediately left of the Preview panel.");
         Control layerRows = controls.Single(control => control.AccessibleName == "Layers, top to bottom");
         var layerRowsViewport = (Panel)controls.Single(control => control.AccessibleName == "Layer rows viewport");
-        Check(previewPanel.Controls.Count == 1 && layersPanel.Controls.Contains(layerRowsViewport) &&
-            !previewPanel.HorizontalScroll.Visible && !layersPanel.HorizontalScroll.Visible &&
+        Check(previewPanel.Controls.Count == 1 && layersContent.Controls.Contains(layerRowsViewport) &&
+            !previewPanel.HorizontalScroll.Visible && !layersContent.HorizontalScroll.Visible &&
             !layerRowsViewport.HorizontalScroll.Visible,
             "The Preview and Layers panels were not split or became horizontally scrollable.");
-        Check(layerRows.Width >= 180 && layerRows.Right <= layersPanel.DisplayRectangle.Right,
+        Check(layerRows.Width >= 180 && layerRows.Right <= layersContent.DisplayRectangle.Right,
             "The layer holding area is too narrow or extends beyond the Layers panel.");
         Control layersHeader = controls.OfType<Panel>().Single(panel =>
             panel.Controls.OfType<Label>().Any(label => label.Text == "Layers"));
-        Check(layersHeader.Width == layerRows.Width && layersHeader.Right <= layersPanel.DisplayRectangle.Right,
+        Check(layersHeader.Width == layerRows.Width && layersHeader.Right <= layersContent.DisplayRectangle.Right,
             "The Layers heading does not fit the Layers panel width.");
         Check(layerRowsViewport.Height is >= 80 and <= 100,
             "The layer list did not fit its rows closely in the separate panel.");
         var layerButtons = (FlowLayoutPanel)controls.Single(control =>
-            control.Controls.OfType<Button>().Any(button => button.Text == "Merge down"));
+            control.AccessibleName == "Layer actions");
         Check(layerButtons.Height <= 100,
             "The layer list or action buttons reserve excessive blank vertical space.");
         var opacityLabel = controls.OfType<Label>().Single(label => label.Text == "Opacity: 100%");
         var opacitySlider = (TrackBar)controls.Single(control =>
             control.AccessibleName == "Layer opacity from 0 to 100 percent");
-        Check(layerButtons.Top - layerRowsViewport.Bottom >= 10 &&
-            opacityLabel.Top - layerButtons.Bottom >= 12 &&
-            opacitySlider.Top - opacityLabel.Bottom >= 4,
-            "The layer list, action buttons, and opacity controls do not have enough vertical breathing room.");
+        Check(opacitySlider.Width == layersHeader.Width,
+            "The opacity slider does not match the Layers section width.");
+        Check(layerButtons.Parent == layersPanel &&
+            layerButtons.Bottom == layersPanel.ClientSize.Height &&
+            layersContent.Controls.Contains(opacityLabel) &&
+            layersContent.Controls.Contains(opacitySlider) &&
+            layersContent.AutoScroll &&
+            opacityLabel.Top < opacitySlider.Top &&
+            opacitySlider.Top - opacityLabel.Bottom >= 4 &&
+            layersHeader.Top - opacitySlider.Bottom >= 0 &&
+            layersHeader.Top < layerRowsViewport.Top,
+            "The opacity controls are not positioned above the Layers section.");
         var visibility = (Button)controls.Single(control => control.AccessibleName == $"Toggle visibility: {baseLayer.Name}");
         var locked = (Button)controls.Single(control => control.AccessibleName == $"Toggle lock: {baseLayer.Name}");
         Control layerName = controls.Single(control => control.AccessibleName == $"Select layer: {baseLayer.Name}");
@@ -2468,7 +2568,7 @@ try
         PixelLayer[] selectedLayers = (PixelLayer[])canvasType.GetProperty("SelectedLayers", flags)!
             .GetValue(canvas)!;
         Button mergeButton = ControlsWithin(mergeUiForm).OfType<Button>()
-            .Single(button => button.Text == "Merge");
+            .Single(button => button.AccessibleName == "Merge layer");
         Check(selectedLayers.Length == 3 && selectedLayers.Contains(bottom) &&
             selectedLayers.Contains(selectedMiddle) && selectedLayers.Contains(top) &&
             mergeButton.Enabled,
@@ -2557,7 +2657,7 @@ try
         canvas.GetType().GetMethod("SetSelectedLayers", flags)!
             .Invoke(canvas, [new[] { firstLayer, topLayer }]);
         Button deleteSelected = ControlsWithin(multiDeleteForm).OfType<Button>()
-            .Single(button => button.Text == "Delete");
+            .Single(button => button.AccessibleName == "Delete layer");
         using (var confirmDelete = new System.Windows.Forms.Timer { Interval = 25 })
         {
             confirmDelete.Tick += (_, _) =>
@@ -2645,6 +2745,43 @@ try
                 "The normal window size was not remembered.");
             editor.Close();
         }
+    }
+    using (var onionProject = new PixelProject("Onion skin opaque canvas", 4, 4))
+    using (Form1 onionForm = CreateTestForm())
+    {
+        using (Graphics graphics = Graphics.FromImage(onionProject.ActiveLayer.Image))
+            graphics.Clear(Color.White);
+        onionProject.AddFrame();
+        onionProject.Frames[0].ActiveLayer.Image.SetPixel(2, 2, Color.Red);
+        onionProject.SelectFrame(1);
+        onionForm.StartPosition = FormStartPosition.Manual;
+        onionForm.Bounds = new Rectangle(100, 100, 900, 600);
+        onionForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(onionForm, [onionProject]);
+        Application.DoEvents();
+
+        CheckBox onionToggle = (CheckBox)ControlsWithin(onionForm).Single(control =>
+            control.AccessibleName == "Enable onion skin");
+        onionToggle.Checked = true;
+        Application.DoEvents();
+
+        Control onionCanvas = ControlsWithin(onionForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        onionCanvas.Invalidate();
+        Application.DoEvents();
+        using var renderedCanvas = new Bitmap(onionCanvas.Width, onionCanvas.Height);
+        onionCanvas.DrawToBitmap(renderedCanvas,
+            new Rectangle(Point.Empty, renderedCanvas.Size));
+        RectangleF canvasBounds = (RectangleF)onionCanvas.GetType().GetMethod("CanvasBounds",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(onionCanvas, null)!;
+        int sampleX = (int)(canvasBounds.Left + 2.5f * canvasBounds.Width / onionProject.Width);
+        int sampleY = (int)(canvasBounds.Top + 2.5f * canvasBounds.Height / onionProject.Height);
+        Color onionPixel = renderedCanvas.GetPixel(sampleX, sampleY);
+        Check(onionPixel.R > onionPixel.G && onionPixel.R > onionPixel.B,
+            "The previous-frame onion skin is hidden by the opaque active canvas.");
     }
     using (var durationProject = new PixelProject("Per-frame duration", 8, 8))
     using (Form1 durationForm = CreateTestForm())

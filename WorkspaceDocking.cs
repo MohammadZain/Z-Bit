@@ -486,6 +486,7 @@ internal sealed class WorkspaceDockManager : IDisposable
         public WorkspaceDockZone(WorkspaceDockManager manager, WorkspaceDockLocation location)
         {
             this.manager = manager;
+            DoubleBuffered = true;
             Dock = DockStyle.Fill;
             BackColor = PanelBorderColor;
             Padding = new Padding(1);
@@ -580,6 +581,7 @@ internal sealed class WorkspaceDockManager : IDisposable
             this.manager = manager;
             this.location = location;
             this.acceptDrop = acceptDrop;
+            DoubleBuffered = true;
             AllowDrop = acceptDrop;
             HotTrack = true;
             DrawMode = TabDrawMode.OwnerDrawFixed;
@@ -732,6 +734,7 @@ internal sealed class WorkspaceDockManager : IDisposable
         public FloatingPanelWindow(WorkspaceDockManager manager, string title)
         {
             Text = $"{title} - Z-Bit";
+            DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             StartPosition = FormStartPosition.Manual;
             MinimumSize = new Size(240, 180);

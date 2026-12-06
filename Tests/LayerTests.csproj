@@ -62,5 +62,10 @@
     <EmbeddedResource Include="..\Assets\Toolbar\paste-frame.png" LogicalName="Zainypix.Assets.Toolbar.paste-frame.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\delete-frame.png" LogicalName="Zainypix.Assets.Toolbar.delete-frame.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\rename-frame.png" LogicalName="Zainypix.Assets.Toolbar.rename-frame.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\layer-up.png" LogicalName="Zainypix.Assets.Toolbar.layer-up.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\layer-down.png" LogicalName="Zainypix.Assets.Toolbar.layer-down.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\merge-layer.png" LogicalName="Zainypix.Assets.Toolbar.merge-layer.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\align-horizontal.png" LogicalName="Zainypix.Assets.Toolbar.align-horizontal.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\align-vertical.png" LogicalName="Zainypix.Assets.Toolbar.align-vertical.png" />
   </ItemGroup>
 </Project>

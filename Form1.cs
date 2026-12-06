@@ -95,6 +95,7 @@ public partial class Form1 : Form
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit",
             "keyboard-shortcuts.json"));
         InitializeComponent();
+        DoubleBuffered = true;
         toolTip = new ToolTip
         {
             InitialDelay = 1000,
@@ -547,6 +548,7 @@ public partial class Form1 : Form
             AccessibleName = $"Recent project {name}",
             AccessibleDescription = "Right-click for recent-project actions."
         };
+        card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         card.RowStyles.Add(new RowStyle(SizeType.Absolute, 144));
         card.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
         card.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
@@ -565,7 +567,7 @@ public partial class Form1 : Form
             Text = name,
             Dock = DockStyle.Fill,
             AutoEllipsis = true,
-            TextAlign = ContentAlignment.MiddleLeft,
+            TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = ForeColor,
             Margin = new Padding(0, 5, 0, 0),
             Cursor = Cursors.Hand,
@@ -580,6 +582,7 @@ public partial class Form1 : Form
             Dock = DockStyle.Fill,
             ForeColor = Color.FromArgb(165, 165, 180),
             Font = SystemFonts.StatusFont,
+            TextAlign = ContentAlignment.MiddleCenter,
             Margin = Padding.Empty,
             Cursor = Cursors.Hand
         };
@@ -1142,13 +1145,17 @@ public partial class Form1 : Form
         var gridSettingsButton = CreateButton("Grid...");
         gridSettingsButton.AutoSize = true;
         var alignHorizontalButton = CreateButton("Align H");
-        alignHorizontalButton.AutoSize = true;
+        SetToolbarIcon(alignHorizontalButton, "align-vertical");
+        alignHorizontalButton.AutoSize = false;
+        alignHorizontalButton.Size = new Size(27, 27);
         alignHorizontalButton.Enabled = false;
         alignHorizontalButton.AccessibleName = "Align selected layers horizontally";
         alignHorizontalButton.AccessibleDescription = "Align the horizontal centers of selected layers.";
         toolTip.SetToolTip(alignHorizontalButton, alignHorizontalButton.AccessibleDescription);
         var alignVerticalButton = CreateButton("Align V");
-        alignVerticalButton.AutoSize = true;
+        SetToolbarIcon(alignVerticalButton, "align-horizontal");
+        alignVerticalButton.AutoSize = false;
+        alignVerticalButton.Size = new Size(27, 27);
         alignVerticalButton.Enabled = false;
         alignVerticalButton.AccessibleName = "Align selected layers vertically";
         alignVerticalButton.AccessibleDescription = "Align the vertical centers of selected layers.";
@@ -1598,7 +1605,19 @@ public partial class Form1 : Form
             BackColor = BackColor,
             AccessibleName = "Artwork preview"
         });
-        var layersPanel = new FlowLayoutPanel
+        var layersPanel = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = Padding.Empty,
+            AccessibleName = "Layers panel"
+        };
+        layersPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layersPanel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layersPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+        var layersContent = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             BackColor = PanelColor,
@@ -1606,11 +1625,34 @@ public partial class Form1 : Form
             WrapContents = false,
             AutoScroll = true,
             Padding = new Padding(10),
-            AccessibleName = "Layers panel"
+            AccessibleName = "Layers panel contents"
         };
+        layersPanel.Controls.Add(layersContent, 0, 0);
+        var layerOpacityLabel = new Label
+        {
+            Text = "Opacity: 100%",
+            AutoSize = true,
+            Margin = new Padding(3, 12, 3, 3)
+        };
+        layersContent.Controls.Add(layerOpacityLabel);
+        var layerOpacity = new TrackBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 100,
+            TickFrequency = 10,
+            LargeChange = 10,
+            SmallChange = 1,
+            TickStyle = TickStyle.BottomRight,
+            Width = 190,
+            BackColor = PanelColor,
+            Margin = new Padding(0, 4, 0, 0),
+            AccessibleName = "Layer opacity from 0 to 100 percent"
+        };
+        layersContent.Controls.Add(layerOpacity);
         var layersSectionHeader = SectionHeader("Layers", 270);
         layersSectionHeader.Margin = new Padding(0, 10, 0, 4);
-        layersPanel.Controls.Add(layersSectionHeader);
+        layersContent.Controls.Add(layersSectionHeader);
         var layerRows = new FlowLayoutPanel
         {
             Size = new Size(270, 38),
@@ -1627,11 +1669,15 @@ public partial class Form1 : Form
         };
         layerRows.Dock = DockStyle.Top;
         layerRowsViewport.Controls.Add(layerRows);
-        layersPanel.Controls.Add(layerRowsViewport);
+        layersContent.Controls.Add(layerRowsViewport);
         var layerButtons = new FlowLayoutPanel
         {
-            Size = new Size(270, 95),
-            Margin = new Padding(0, 10, 0, 0)
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            Padding = new Padding(10, 2, 10, 2),
+            Margin = Padding.Empty,
+            AccessibleName = "Layer actions"
         };
         Button LayerButton(string text)
         {
@@ -1642,35 +1688,48 @@ public partial class Form1 : Form
             return button;
         }
         var addLayer = LayerButton("Add");
+        addLayer.AccessibleName = "Add layer";
+        addLayer.AccessibleDescription = "Add a new layer.";
+        SetToolbarIcon(addLayer, "add-frame");
+        addLayer.AutoSize = false;
+        addLayer.Size = new Size(27, 27);
         var duplicateLayer = LayerButton("Duplicate");
+        duplicateLayer.AccessibleName = "Duplicate layer";
+        duplicateLayer.AccessibleDescription = "Duplicate the selected layer.";
+        SetToolbarIcon(duplicateLayer, "duplicate-frame");
+        duplicateLayer.AutoSize = false;
+        duplicateLayer.Size = new Size(27, 27);
         var renameLayer = LayerButton("Rename");
+        renameLayer.AccessibleName = "Rename layer";
+        renameLayer.AccessibleDescription = "Rename the selected layer.";
+        SetToolbarIcon(renameLayer, "paste-frame");
+        renameLayer.AutoSize = false;
+        renameLayer.Size = new Size(27, 27);
         var deleteLayer = LayerButton("Delete");
+        deleteLayer.AccessibleName = "Delete layer";
+        deleteLayer.AccessibleDescription = "Delete selected layer(s).";
+        SetToolbarIcon(deleteLayer, "rename-frame");
+        deleteLayer.AutoSize = false;
+        deleteLayer.Size = new Size(27, 27);
         var layerUp = LayerButton("Up");
+        layerUp.AccessibleName = "Layer up";
+        layerUp.AccessibleDescription = "Move the selected layer up.";
+        SetToolbarIcon(layerUp, "layer-up");
+        layerUp.AutoSize = false;
+        layerUp.Size = new Size(27, 27);
         var layerDown = LayerButton("Down");
+        layerDown.AccessibleName = "Layer down";
+        layerDown.AccessibleDescription = "Move the selected layer down.";
+        SetToolbarIcon(layerDown, "layer-down");
+        layerDown.AutoSize = false;
+        layerDown.Size = new Size(27, 27);
         var mergeLayer = LayerButton("Merge down");
-        layersPanel.Controls.Add(layerButtons);
-        var layerOpacityLabel = new Label
-        {
-            Text = "Opacity: 100%",
-            AutoSize = true,
-            Margin = new Padding(3, 12, 3, 3)
-        };
-        layersPanel.Controls.Add(layerOpacityLabel);
-        var layerOpacity = new TrackBar
-        {
-            Minimum = 0,
-            Maximum = 100,
-            Value = 100,
-            TickFrequency = 10,
-            LargeChange = 10,
-            SmallChange = 1,
-            TickStyle = TickStyle.BottomRight,
-            Width = 190,
-            BackColor = PanelColor,
-            Margin = new Padding(0, 4, 0, 0),
-            AccessibleName = "Layer opacity from 0 to 100 percent"
-        };
-        layersPanel.Controls.Add(layerOpacity);
+        mergeLayer.AccessibleName = "Merge layer";
+        mergeLayer.AccessibleDescription = "Merge the selected layer down.";
+        SetToolbarIcon(mergeLayer, "merge-layer");
+        mergeLayer.AutoSize = false;
+        mergeLayer.Size = new Size(27, 27);
+        layersPanel.Controls.Add(layerButtons, 0, 1);
 
         var timeline = new TableLayoutPanel
         {
@@ -2433,30 +2492,51 @@ public partial class Form1 : Form
             };
         }
         EnableLayerDropTarget(layerRows);
+        bool resizingLayerPanel = false;
         void ResizeLayerPanel()
         {
-            int availableWidth = Math.Max(1,
-                layersPanel.ClientSize.Width - layersPanel.Padding.Horizontal - 12);
-            layersSectionHeader.Width = availableWidth;
-            layerRowsViewport.Width = availableWidth;
-            layerButtons.Width = availableWidth;
-            layerOpacity.Width = Math.Min(190, availableWidth);
+            if (resizingLayerPanel) return;
+            resizingLayerPanel = true;
+            try
+            {
+                int availableWidth = Math.Max(1,
+                    layersContent.ClientSize.Width - layersContent.Padding.Horizontal - 12);
+                layersSectionHeader.Width = availableWidth;
+                layerRowsViewport.Width = availableWidth;
+                layerOpacity.Width = availableWidth;
 
-            int buttonWidth = Math.Max(1, (availableWidth - 20) / 3);
-            foreach (Button button in layerButtons.Controls.OfType<Button>())
-                button.Width = buttonWidth;
-            layerButtons.Height = Math.Max(31, ((layerButtons.Controls.Count + 2) / 3) * 31 + 2);
+                int buttonAvailableWidth = Math.Max(1,
+                    layerButtons.ClientSize.Width - layerButtons.Padding.Horizontal);
+                int buttonRows = 1;
+                int usedLayerButtonWidth = 0;
+                foreach (Button button in layerButtons.Controls.OfType<Button>())
+                {
+                    button.Width = button.Height;
+                    int itemWidth = button.Width + button.Margin.Horizontal;
+                    if (usedLayerButtonWidth > 0 &&
+                        usedLayerButtonWidth + itemWidth > buttonAvailableWidth)
+                    {
+                        buttonRows++;
+                        usedLayerButtonWidth = 0;
+                    }
+                    usedLayerButtonWidth += itemWidth;
+                }
+                layersPanel.RowStyles[1].Height = buttonRows * 31 + layerButtons.Padding.Vertical;
 
-            int rowListWidth = Math.Max(1, layerRowsViewport.ClientSize.Width -
-                SystemInformation.VerticalScrollBarWidth - 8);
-            int rowsHeight = Math.Max(38, layerRowControls.Count * 38 + 2);
-            layerRowsViewport.Height = Math.Min(320, Math.Max(80, rowsHeight));
-            layerRows.Size = new Size(rowListWidth, rowsHeight);
-            int rowWidth = Math.Max(1, layerRows.ClientSize.Width - 8);
-            foreach (Control row in layerRows.Controls)
-                row.Width = rowWidth;
+                int rowListWidth = Math.Max(1, layerRowsViewport.ClientSize.Width -
+                    SystemInformation.VerticalScrollBarWidth - 8);
+                int rowsHeight = Math.Max(38, layerRowControls.Count * 38 + 2);
+                layerRowsViewport.Height = Math.Min(320, Math.Max(80, rowsHeight));
+                layerRows.Size = new Size(rowListWidth, rowsHeight);
+                int rowWidth = Math.Max(1, layerRows.ClientSize.Width - 8);
+                foreach (Control row in layerRows.Controls)
+                    row.Width = rowWidth;
+            }
+            finally { resizingLayerPanel = false; }
         }
         layersPanel.SizeChanged += (_, _) => ResizeLayerPanel();
+        layersContent.SizeChanged += (_, _) => ResizeLayerPanel();
+        layerButtons.SizeChanged += (_, _) => ResizeLayerPanel();
         previewPanel.SizeChanged += (_, _) => ResizeLayerPanel();
         layerRowsViewport.SizeChanged += (_, _) => ResizeLayerPanel();
         ResizeLayerPanel();
@@ -2645,15 +2725,16 @@ public partial class Form1 : Form
                 PixelLayer[] layersToMerge = selectedLayers.Where(project.Layers.Contains).ToArray();
                 if (layersToMerge.Length > 1)
                 {
-                    mergeLayer.Text = "Merge";
+                    mergeLayer.AccessibleDescription = "Merge the selected layers.";
                     mergeLayer.Enabled = layersToMerge.All(layer => layer.Visible && !layer.Locked);
                 }
                 else
                 {
-                    mergeLayer.Text = "Merge down";
+                    mergeLayer.AccessibleDescription = "Merge the selected layer down.";
                     mergeLayer.Enabled = index > 0 && project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
                         project.Layers[index - 1].Visible && !project.Layers[index - 1].Locked;
                 }
+                toolTip.SetToolTip(mergeLayer, mergeLayer.AccessibleDescription);
                 PixelLayer[] selectedForAlignment = selectedLayers
                     .Where(project.Layers.Contains).ToArray();
                 int movableAlignmentCount = selectedForAlignment.Count(layer => !layer.Locked && layer.Visible);
@@ -3508,10 +3589,10 @@ public partial class Form1 : Form
                     else
                         snapMode.SelectedIndex = (int)GridSnapMode.Subdivision;
                     break;
-                case "canvas.nudgeLeft": return canvas.IsMove && NudgeCanvas(new Point(-1, 0));
-                case "canvas.nudgeRight": return canvas.IsMove && NudgeCanvas(new Point(1, 0));
-                case "canvas.nudgeUp": return canvas.IsMove && NudgeCanvas(new Point(0, -1));
-                case "canvas.nudgeDown": return canvas.IsMove && NudgeCanvas(new Point(0, 1));
+                case "canvas.nudgeLeft": return NudgeCanvas(new Point(-1, 0));
+                case "canvas.nudgeRight": return NudgeCanvas(new Point(1, 0));
+                case "canvas.nudgeUp": return NudgeCanvas(new Point(0, -1));
+                case "canvas.nudgeDown": return NudgeCanvas(new Point(0, 1));
                 case "view.pixelGrid": pixelGrid.Checked = !pixelGrid.Checked; break;
                 case "view.mainGrid":
                     if (project.GridSettings.Mode == ProjectGridMode.Isometric)
@@ -3544,6 +3625,12 @@ public partial class Form1 : Form
 
         bool NudgeCanvas(Point offset)
         {
+            if (!canvas.IsMove)
+            {
+                if (!canvas.IsSelect || canvas.Selection is null)
+                    return false;
+                SelectTool(move);
+            }
             try
             {
                 canvas.NudgeMove(offset);
@@ -5137,7 +5224,11 @@ public partial class Form1 : Form
     {
         string? resourceName = name switch
         {
-            "move" or "select" or "open" or "save" or "undo" or "redo" or "new" or "pencil" or "eraser" or "fill" or "eyedropper" or
+            "move" or "select" or "open" or "save" or "undo" or "redo" or "new" or
+                "add-frame" or "duplicate-frame" or "paste-frame" or "rename-frame" or
+                "layer-up" or "layer-down" or "merge-layer" or
+                "align-horizontal" or "align-vertical" or
+                "pencil" or "eraser" or "fill" or "eyedropper" or
                 "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" or
                     "crop-extend" => name,
                 "trash" => "rename-frame",
@@ -5257,9 +5348,9 @@ public partial class Form1 : Form
             e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
             e.Graphics.SmoothingMode = SmoothingMode.None;
             DrawCheckerboard(e.Graphics, bounds, scale);
-            DrawFrameOverlays(e.Graphics, bounds);
             foreach (PixelLayer layer in Project.Layers)
                 DrawProjectLayer(e.Graphics, layer, bounds);
+            DrawFrameOverlays(e.Graphics, bounds);
         }
 
         protected virtual void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds) =>
