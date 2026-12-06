@@ -269,8 +269,8 @@ Minimum tools for the first usable version:
 - **Eyedropper:** Sample a color from artwork.
 - **Fill Bucket:** Fill a contiguous area.
 - **Line:** Draw straight pixel lines.
-- **Rectangle:** Draw outlined or filled rectangles.
-- **Ellipse:** Draw outlined or filled ellipses.
+- **Rectangle:** Draw outlined or filled rectangles; press and hold to choose the mode.
+- **Ellipse:** Draw outlined or filled ellipses; press and hold to choose the mode.
 - **Selection:** Rectangular selection with move and copy support.
 - **Move:** Move selected pixels or content according to the active mode.
   When moving a whole layer, pixels outside the canvas remain available until the application closes and can be moved back. They are not saved or exported. Selected regions remain constrained to the canvas.

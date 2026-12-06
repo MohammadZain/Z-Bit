@@ -1252,24 +1252,44 @@ public partial class Form1 : Form
             SetToolbarIcon(button, icon);
             toolGrid.Controls.Add(button, index % 4, index / 4);
         }
+        void AddExpandableToolIndicator(Button button)
+        {
+            button.Paint += (_, e) =>
+            {
+                int right = button.ClientSize.Width - 2;
+                int bottom = button.ClientSize.Height - 2;
+                Point[] triangle =
+                [
+                    new Point(right, bottom),
+                    new Point(right, bottom - 6),
+                    new Point(right - 6, bottom)
+                ];
+                using var brush = new SolidBrush(button.ForeColor);
+                e.Graphics.FillPolygon(brush, triangle);
+            };
+        }
+        AddExpandableToolIndicator(rectangle);
+        AddExpandableToolIndicator(ellipse);
         Image zoomInIcon = zoomTool.Image
             ?? throw new InvalidOperationException("The Zoom In toolbar icon was not initialized.");
         Image zoomOutIcon = LoadToolbarImage("zoom-out");
         zoomTool.Disposed += (_, _) => zoomOutIcon.Dispose();
+        Image rectangleOutlineIcon = rectangle.Image
+            ?? throw new InvalidOperationException("The Rectangle toolbar icon was not initialized.");
+        Image rectangleFilledIcon = LoadToolbarImage("rectangle-filled");
+        rectangle.Disposed += (_, _) => rectangleFilledIcon.Dispose();
+        Image ellipseOutlineIcon = ellipse.Image
+            ?? throw new InvalidOperationException("The Ellipse toolbar icon was not initialized.");
+        Image ellipseFilledIcon = LoadToolbarImage("ellipse-filled");
+        ellipse.Disposed += (_, _) => ellipseFilledIcon.Dispose();
         EditorCanvas canvas = null!;
+        bool rectangleFilled = false;
+        bool ellipseFilled = false;
         void SetZoomModifierIcon(bool altDown)
         {
             zoomTool.Image = altDown ? zoomOutIcon : zoomInIcon;
         }
         tools.Controls.Add(toolGrid);
-        var filledShape = new CheckBox
-        {
-            Text = "Filled shape",
-            AutoSize = true,
-            Margin = new Padding(3, 2, 3, 7),
-            AccessibleName = "Draw filled rectangles and ellipses"
-        };
-        tools.Controls.Add(filledShape);
         var toolActions = new TableLayoutPanel
         {
             Size = new Size(190, 58),
@@ -2616,7 +2636,10 @@ public partial class Form1 : Form
                 layerOpacityLabel.Text = $"Opacity: {layerOpacity.Value}%";
                 int index = project.Layers.ToList().IndexOf(project.ActiveLayer);
                 addLayer.Enabled = duplicateLayer.Enabled = project.Layers.Count < PixelProject.MaximumLayers;
-                deleteLayer.Enabled = !project.ActiveLayer.Locked;
+                PixelLayer[] selectedForDeletion = selectedLayers
+                    .Where(project.Layers.Contains).ToArray();
+                deleteLayer.Enabled = selectedForDeletion.Length > 0 &&
+                    selectedForDeletion.All(layer => !layer.Locked);
                 layerUp.Enabled = index < project.Layers.Count - 1;
                 layerDown.Enabled = index > 0;
                 PixelLayer[] layersToMerge = selectedLayers.Where(project.Layers.Contains).ToArray();
@@ -2674,12 +2697,24 @@ public partial class Form1 : Form
         duplicateLayer.Click += (_, _) => RunLayerAction(project.DuplicateLayer);
         deleteLayer.Click += (_, _) =>
         {
-            string message = project.Layers.Count == 1
-                ? "Delete the only layer and create a new empty Layer 1?"
-                : $"Delete layer \"{project.ActiveLayer.Name}\"?";
+            PixelLayer[] layersToDelete = canvas.SelectedLayers
+                .Where(project.Layers.Contains).ToArray();
+            if (layersToDelete.Length == 0) return;
+            string message = layersToDelete.Length > 1
+                ? $"Delete {layersToDelete.Length} selected layers?"
+                : project.Layers.Count == 1
+                    ? "Delete the only layer and create a new empty Layer 1?"
+                    : $"Delete layer \"{layersToDelete[0].Name}\"?";
             if (MessageBox.Show(this, message, "Delete Layer",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-                RunLayerAction(project.DeleteLayer);
+                RunLayerAction(() =>
+                {
+                    if (layersToDelete.Length > 1)
+                        project.DeleteLayers(layersToDelete);
+                    else
+                        project.DeleteLayer();
+                    canvas.ClearSelection();
+                });
         };
         layerUp.Click += (_, _) => RunLayerAction(() => project.MoveLayer(1));
         layerDown.Click += (_, _) => RunLayerAction(() => project.MoveLayer(-1));
@@ -3092,11 +3127,12 @@ public partial class Form1 : Form
             line.BackColor = canvas.IsLine ? Color.FromArgb(45, 93, 160) : ButtonColor;
             fill.BackColor = canvas.IsFill ? Color.FromArgb(45, 93, 160) : ButtonColor;
             rectangle.BackColor = canvas.IsRectangle ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            rectangle.Image = rectangleFilled ? rectangleFilledIcon : rectangleOutlineIcon;
             ellipse.BackColor = canvas.IsEllipse ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            ellipse.Image = ellipseFilled ? ellipseFilledIcon : ellipseOutlineIcon;
             select.BackColor = canvas.IsSelect ? Color.FromArgb(45, 93, 160) : ButtonColor;
             move.BackColor = canvas.IsMove ? Color.FromArgb(45, 93, 160) : ButtonColor;
             zoomTool.BackColor = canvas.IsZoom ? Color.FromArgb(45, 93, 160) : ButtonColor;
-            filledShape.Enabled = canvas.IsRectangle || canvas.IsEllipse;
             colorButton.Text = "Color...";
             UpdateColorControls();
             undoButton.Enabled = project.CanUndo || canvas.CanUndoSelection;
@@ -3128,10 +3164,66 @@ public partial class Form1 : Form
             canvas.IsFill = tool == fill;
             canvas.IsRectangle = tool == rectangle;
             canvas.IsEllipse = tool == ellipse;
+            if (tool == rectangle) canvas.ShapeFilled = rectangleFilled;
+            else if (tool == ellipse) canvas.ShapeFilled = ellipseFilled;
             canvas.IsSelect = tool == select;
             canvas.IsMove = tool == move;
             canvas.UpdateToolCursor();
             UpdateControls();
+        }
+        void ConfigureShapeModeButton(Button tool, bool isEllipse)
+        {
+            var menu = new ContextMenuStrip
+            {
+                Renderer = new ToolStripProfessionalRenderer(new EditorMenuColorTable())
+            };
+            ToolStripMenuItem hollowItem = new(isEllipse ? "Hollow ellipse" : "Hollow rectangle")
+            {
+                Checked = true,
+                Image = isEllipse ? ellipseOutlineIcon : rectangleOutlineIcon
+            };
+            ToolStripMenuItem filledItem = new(isEllipse ? "Filled ellipse" : "Filled rectangle")
+            {
+                Image = isEllipse ? ellipseFilledIcon : rectangleFilledIcon
+            };
+            void SetFilled(bool isFilled)
+            {
+                if (isEllipse) ellipseFilled = isFilled;
+                else rectangleFilled = isFilled;
+                hollowItem.Checked = !isFilled;
+                filledItem.Checked = isFilled;
+                SelectTool(tool);
+            }
+            hollowItem.Click += (_, _) => SetFilled(false);
+            filledItem.Click += (_, _) => SetFilled(true);
+            menu.Items.AddRange([hollowItem, filledItem]);
+            tool.ContextMenuStrip = menu;
+
+            var holdTimer = new System.Windows.Forms.Timer { Interval = 500 };
+            holdTimer.Tick += (_, _) =>
+            {
+                holdTimer.Stop();
+                menu.Show(tool, new Point(0, tool.Height));
+            };
+            tool.MouseDown += (_, e) =>
+            {
+                if (e.Button != MouseButtons.Left) return;
+                holdTimer.Start();
+            };
+            tool.MouseUp += (_, e) =>
+            {
+                if (e.Button == MouseButtons.Left) holdTimer.Stop();
+            };
+            tool.MouseLeave += (_, _) =>
+            {
+                if (holdTimer.Enabled) holdTimer.Stop();
+            };
+            tool.Click += (_, _) => SelectTool(tool);
+            tool.Disposed += (_, _) =>
+            {
+                holdTimer.Dispose();
+                menu.Dispose();
+            };
         }
         void RestoreTemporaryEyedropper()
         {
@@ -3142,13 +3234,19 @@ public partial class Form1 : Form
         }
         foreach (Button tool in new[] { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand })
         {
-            tool.Click += (_, _) =>
+            if (tool == rectangle || tool == ellipse)
             {
-                temporaryEyedropperActive = false;
-                SelectTool(tool);
-            };
+                ConfigureShapeModeButton(tool, isEllipse: tool == ellipse);
+            }
+            else
+            {
+                tool.Click += (_, _) =>
+                {
+                    temporaryEyedropperActive = false;
+                    SelectTool(tool);
+                };
+            }
         }
-        filledShape.CheckedChanged += (_, _) => canvas.ShapeFilled = filledShape.Checked;
         canvas.ColorSampled += color =>
         {
             foregroundIsActive = true;
@@ -3317,7 +3415,12 @@ public partial class Form1 : Form
                 }
                 else if (canvas.IsMove)
                 {
-                    project.DeleteLayer();
+                    PixelLayer[] selectedLayers = canvas.SelectedLayers
+                        .Where(project.Layers.Contains).ToArray();
+                    if (selectedLayers.Length > 1)
+                        project.DeleteLayers(selectedLayers);
+                    else
+                        project.DeleteLayer();
                     canvas.ClearSelection();
                 }
                 else
@@ -3724,8 +3827,8 @@ public partial class Form1 : Form
                             "Fill bucket" => "Fill an area.",
                             "Eyedropper" => "Pick canvas color.",
                             "Zoom" => "Zoom in; Alt-click out.",
-                            "Rectangle" => "Draw rectangle.",
-                            "Ellipse" => "Draw ellipse.",
+                            "Rectangle" => "Draw rectangle; hold for hollow or filled.",
+                            "Ellipse" => "Draw ellipse; hold for hollow or filled.",
                             "Line" => "Draw line.",
                             "Hand / pan" => "Pan canvas.",
                             "Create palette" => "Create palette.",

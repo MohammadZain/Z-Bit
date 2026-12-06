@@ -34,7 +34,9 @@
     <EmbeddedResource Include="..\Assets\Toolbar\zoom-in.png" LogicalName="Zainypix.Assets.Toolbar.zoom-in.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\zoom-out.png" LogicalName="Zainypix.Assets.Toolbar.zoom-out.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\rectangle.png" LogicalName="Zainypix.Assets.Toolbar.rectangle.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\rectangle-filled.png" LogicalName="Zainypix.Assets.Toolbar.rectangle-filled.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\ellipse.png" LogicalName="Zainypix.Assets.Toolbar.ellipse.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\ellipse-filled.png" LogicalName="Zainypix.Assets.Toolbar.ellipse-filled.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\line.png" LogicalName="Zainypix.Assets.Toolbar.line.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\open.png" LogicalName="Zainypix.Assets.Toolbar.open.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\save.png" LogicalName="Zainypix.Assets.Toolbar.save.png" />

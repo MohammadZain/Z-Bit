@@ -1640,27 +1640,52 @@ internal sealed class PixelProject : IDisposable
 
     public void DeleteLayer()
     {
+        DeleteLayers([activeLayer]);
+    }
+
+    internal void DeleteLayers(IEnumerable<PixelLayer> selectedLayers)
+    {
         EnsureNoStroke();
-        PixelLayer layer = activeLayer;
-        if (layer.Locked) throw new InvalidOperationException("Unlock the selected layer before deleting it.");
-        if (layers.Count == 1)
+        ArgumentNullException.ThrowIfNull(selectedLayers);
+        PixelLayer[] targets = selectedLayers.Distinct().ToArray();
+        if (targets.Length == 0) return;
+        foreach (PixelLayer layer in targets)
         {
-            var replacement = new PixelLayer("Layer 1", new Bitmap(Width, Height, PixelFormat.Format32bppArgb));
-            ownedLayers.Add(replacement);
-            ChangeLayer(forward =>
-            {
-                layers[0] = forward ? replacement : layer;
-                activeLayer = forward ? replacement : layer;
-            }, layer, replacement);
-            return;
+            if (!layers.Contains(layer))
+                throw new ArgumentException("A selected layer does not belong to this project.", nameof(selectedLayers));
+            if (layer.Locked)
+                throw new InvalidOperationException("Unlock selected layers before deleting them.");
         }
-        int index = layers.IndexOf(layer);
-        PixelLayer next = layers[index == 0 ? 1 : index - 1];
+
+        PixelLayer[] previousLayers = layers.ToArray();
+        PixelLayer previousActive = activeLayer;
+        var targetSet = targets.ToHashSet();
+        PixelLayer[] nextLayers = previousLayers.Where(layer => !targetSet.Contains(layer)).ToArray();
+        PixelLayer nextActive = previousActive;
+        if (nextLayers.Length == 0)
+        {
+            var replacement = new PixelLayer("Layer 1",
+                new Bitmap(Width, Height, PixelFormat.Format32bppArgb));
+            ownedLayers.Add(replacement);
+            nextLayers = [replacement];
+            nextActive = replacement;
+        }
+        else if (targetSet.Contains(previousActive))
+        {
+            int activeIndex = Array.IndexOf(previousLayers, previousActive);
+            nextActive = previousLayers.Take(activeIndex).Reverse()
+                .FirstOrDefault(layer => !targetSet.Contains(layer))
+                ?? previousLayers.Skip(activeIndex + 1)
+                    .FirstOrDefault(layer => !targetSet.Contains(layer))
+                ?? nextLayers[0];
+        }
+
         ChangeLayer(forward =>
         {
-            if (forward) { layers.Remove(layer); activeLayer = next; }
-            else { layers.Insert(index, layer); activeLayer = layer; }
-        }, layer, next);
+            layers.Clear();
+            layers.AddRange(forward ? nextLayers : previousLayers);
+            activeLayer = forward ? nextActive : previousActive;
+        }, previousLayers.Concat(nextLayers).Distinct().ToArray());
     }
 
     public void MoveLayer(int direction)

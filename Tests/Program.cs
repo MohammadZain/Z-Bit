@@ -244,6 +244,51 @@ using (var project = new PixelProject("Delete sole layer", 2, 2))
         "Redo did not restore the replacement Layer 1.");
 }
 
+using (var project = new PixelProject("Delete selected layers", 4, 3))
+{
+    PixelLayer first = project.ActiveLayer;
+    first.Image.SetPixel(0, 0, Color.Red);
+    project.AddLayer();
+    PixelLayer middle = project.ActiveLayer;
+    middle.Image.SetPixel(1, 0, Color.Green);
+    project.AddLayer();
+    PixelLayer top = project.ActiveLayer;
+    top.Image.SetPixel(2, 0, Color.Blue);
+    project.DeleteLayers([first, top]);
+    Check(project.Layers.SequenceEqual([middle]) && project.ActiveLayer == middle &&
+        middle.Image.GetPixel(1, 0).ToArgb() == Color.Green.ToArgb(),
+        "Deleting multiple selected layers did not preserve the unselected layer.");
+    project.Undo();
+    Check(project.Layers.SequenceEqual([first, middle, top]) && project.ActiveLayer == top,
+        "Undo did not restore multiple deleted layers in order.");
+    project.Redo();
+    Check(project.Layers.SequenceEqual([middle]) && project.ActiveLayer == middle,
+        "Redo did not delete the selected layers again.");
+}
+
+using (var project = new PixelProject("Delete all selected layers", 3, 3))
+{
+    PixelLayer first = project.ActiveLayer;
+    project.AddLayer();
+    PixelLayer second = project.ActiveLayer;
+    project.SetLayerLocked(first, true);
+    try
+    {
+        project.DeleteLayers([first, second]);
+        throw new Exception("Deleting a selection containing a locked layer succeeded.");
+    }
+    catch (InvalidOperationException) { }
+    Check(project.Layers.SequenceEqual([first, second]),
+        "A failed multi-delete partially removed unlocked layers.");
+    project.SetLayerLocked(first, false);
+    project.DeleteLayers([first, second]);
+    Check(project.Layers.Count == 1 && project.ActiveLayer.Name == "Layer 1",
+        "Deleting all selected layers did not leave a blank Layer 1.");
+    project.Undo();
+    Check(project.Layers.SequenceEqual([first, second]) && project.ActiveLayer == second,
+        "Undo did not restore all layers deleted together.");
+}
+
 using (var project = new PixelProject("Selection", 5, 3))
 {
     Color translucent = Color.FromArgb(110, 30, 80, 190);
@@ -1545,6 +1590,73 @@ try
             Check(toolButton.Image is Bitmap icon && icon.Width == 24 && icon.Height == 24,
                 $"The supplied {toolName} icon was not displayed on its toolbar button.");
         }
+        var ellipseToolButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Ellipse");
+        ToolStripMenuItem[] ellipseModeItems = ellipseToolButton.ContextMenuStrip!.Items
+            .OfType<ToolStripMenuItem>().ToArray();
+        ToolStripMenuItem hollowEllipseItem = ellipseModeItems.Single(item => item.Text == "Hollow ellipse");
+        ToolStripMenuItem filledEllipseItem = ellipseModeItems.Single(item => item.Text == "Filled ellipse");
+        Check(!ControlsWithin(moveForm).OfType<CheckBox>().Any(checkBox => checkBox.Text == "Filled shape") &&
+            filledEllipseItem.Image is Bitmap filledEllipseMenuIcon && filledEllipseMenuIcon.Width == 24 &&
+            filledEllipseMenuIcon.Height == 24 &&
+            Enumerable.Range(0, filledEllipseMenuIcon.Width)
+                .SelectMany(x => Enumerable.Range(0, filledEllipseMenuIcon.Height)
+                    .Select(y => filledEllipseMenuIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
+            "The filled-shape checkbox was not replaced with the supplied filled ellipse option.");
+        typeof(Control).GetMethod("OnMouseDown", flags)!.Invoke(ellipseToolButton,
+            [new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0)]);
+        DateTime holdUntil = DateTime.UtcNow.AddMilliseconds(700);
+        while (DateTime.UtcNow < holdUntil)
+        {
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+        Check(ellipseToolButton.ContextMenuStrip.Visible,
+            "Holding the Ellipse tool did not open its hollow/filled options.");
+        ellipseToolButton.ContextMenuStrip.Close();
+        typeof(Control).GetMethod("OnMouseUp", flags)!.Invoke(ellipseToolButton,
+            [new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0)]);
+
+        Control editorCanvas = ControlsWithin(moveForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        System.Reflection.PropertyInfo shapeFilledProperty =
+            editorCanvas.GetType().GetProperty("ShapeFilled", flags)!;
+        filledEllipseItem.PerformClick();
+        Check((bool)shapeFilledProperty.GetValue(editorCanvas)! &&
+            ellipseToolButton.Image is Bitmap activeFilledEllipseIcon &&
+            activeFilledEllipseIcon.Width == 24,
+            "Choosing Filled ellipse did not select the filled drawing mode and icon.");
+        hollowEllipseItem.PerformClick();
+        Check(!(bool)shapeFilledProperty.GetValue(editorCanvas)!,
+            "Choosing Hollow ellipse did not restore the outline drawing mode.");
+        var rectangleToolButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Rectangle");
+        ToolStripMenuItem filledRectangleItem = rectangleToolButton.ContextMenuStrip!.Items
+            .OfType<ToolStripMenuItem>().Single(item => item.Text == "Filled rectangle");
+        Check(filledRectangleItem.Image is Bitmap filledRectangleMenuIcon &&
+            filledRectangleMenuIcon.Width == 24 && filledRectangleMenuIcon.Height == 24 &&
+            Enumerable.Range(0, filledRectangleMenuIcon.Width)
+                .SelectMany(x => Enumerable.Range(0, filledRectangleMenuIcon.Height)
+                    .Select(y => filledRectangleMenuIcon.GetPixel(x, y)))
+                .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
+            "The supplied filled rectangle icon was not displayed in the Rectangle options.");
+        filledRectangleItem.PerformClick();
+        Check((bool)shapeFilledProperty.GetValue(editorCanvas)! &&
+            rectangleToolButton.Image is Bitmap activeFilledRectangleIcon &&
+            activeFilledRectangleIcon.Width == 24,
+            "Choosing Filled rectangle did not enable filled drawing and show its icon.");
+        ellipseToolButton.PerformClick();
+        Check(!(bool)shapeFilledProperty.GetValue(editorCanvas)!,
+            "Changing rectangle fill mode unexpectedly changed the ellipse fill mode.");
+        foreach (Button expandableTool in new[] { ellipseToolButton, rectangleToolButton })
+        {
+            using var renderedTool = new Bitmap(expandableTool.Width, expandableTool.Height);
+            expandableTool.DrawToBitmap(renderedTool, expandableTool.ClientRectangle);
+            Check(renderedTool.GetPixel(expandableTool.Width - 4, expandableTool.Height - 4).ToArgb() ==
+                expandableTool.ForeColor.ToArgb(),
+                $"The {expandableTool.AccessibleName} tool did not render its expandable marker.");
+        }
         var cropExtendButton = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Crop/Extend Tool");
         Check(cropExtendButton.Parent?.Controls.Count == 12 &&
@@ -2419,6 +2531,50 @@ try
         deleteProject.Redo();
         Check(deleteProject.ActiveLayer.Name == "Layer 1",
             "Redo did not restore the replacement Layer 1 from the keyboard shortcut.");
+    }
+
+    using (var multiDeleteProject = new PixelProject("Delete Multiple Layers", 4, 4))
+    using (Form1 multiDeleteForm = CreateTestForm())
+    {
+        PixelLayer firstLayer = multiDeleteProject.ActiveLayer;
+        firstLayer.Image.SetPixel(0, 0, Color.Red);
+        multiDeleteProject.AddLayer();
+        PixelLayer remainingLayer = multiDeleteProject.ActiveLayer;
+        remainingLayer.Image.SetPixel(1, 0, Color.Green);
+        multiDeleteProject.AddLayer();
+        PixelLayer topLayer = multiDeleteProject.ActiveLayer;
+        topLayer.Image.SetPixel(2, 0, Color.Blue);
+        multiDeleteForm.StartPosition = FormStartPosition.Manual;
+        multiDeleteForm.Bounds = new Rectangle(100, 100, 900, 600);
+        multiDeleteForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(multiDeleteForm, [multiDeleteProject]);
+        Application.DoEvents();
+        Control canvas = ControlsWithin(multiDeleteForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        canvas.GetType().GetMethod("SetSelectedLayers", flags)!
+            .Invoke(canvas, [new[] { firstLayer, topLayer }]);
+        Button deleteSelected = ControlsWithin(multiDeleteForm).OfType<Button>()
+            .Single(button => button.Text == "Delete");
+        using (var confirmDelete = new System.Windows.Forms.Timer { Interval = 25 })
+        {
+            confirmDelete.Tick += (_, _) =>
+            {
+                IntPtr dialog = FindWindow(null, "Delete Layer");
+                if (dialog == IntPtr.Zero) return;
+                PostMessage(dialog, 0x0111, (IntPtr)6, IntPtr.Zero);
+                confirmDelete.Stop();
+            };
+            confirmDelete.Start();
+            deleteSelected.PerformClick();
+            confirmDelete.Stop();
+        }
+        Check(multiDeleteProject.Layers.SequenceEqual([remainingLayer]) &&
+            multiDeleteProject.ActiveLayer == remainingLayer &&
+            remainingLayer.Image.GetPixel(1, 0).ToArgb() == Color.Green.ToArgb(),
+            "The Layers panel Delete button did not delete all selected layers.");
     }
 
     using (var editorProject = new PixelProject("Layout", 32, 32))
