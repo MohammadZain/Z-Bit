@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Velopack;
 using Velopack.Exceptions;
+using Velopack.Locators;
 using Velopack.Sources;
 
 namespace Zainypix;
@@ -385,14 +386,23 @@ public partial class Form1 : Form
             updateButton.Text = "Checking for updates...";
             try
             {
+                const string installRequiredMessage =
+                    "Update checks are available after installing Zainypix with its Velopack installer.";
+                if (!VelopackLocator.IsCurrentSet)
+                {
+                    if (!automatic)
+                        MessageBox.Show(this, installRequiredMessage, "Check for Updates",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
                 var manager = new UpdateManager(new SimpleWebSource(
                     "https://github.com/MohammadZain/Zainypix/releases/latest/download"));
                 if (!manager.IsInstalled)
                 {
                     if (!automatic)
-                        MessageBox.Show(this,
-                            "Update checks are available after installing Zainypix with its Velopack installer.",
-                            "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show(this, installRequiredMessage, "Check for Updates",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
