@@ -1,7 +1,7 @@
-# Zbit - Pixel Editor
+﻿# Zainypix - Pixel Editor
 ## UI Layout & Visual Design Specification
 
-**Document purpose:** Define the visual layout and appearance of the Zbit - Pixel Editor desktop interface, based on the supplied “Pixel Art Editor” reference screenshot.
+**Document purpose:** Define the visual layout and appearance of the Zainypix - Pixel Editor desktop interface, based on the supplied “Pixel Art Editor” reference screenshot.
 
 **Design direction:** A compact, professional dark desktop application with a large central drawing canvas, fixed-purpose side panels, and a frame timeline along the bottom.
 
@@ -19,7 +19,7 @@ The editor should closely follow the supplied reference layout:
 - Keep the canvas as the visual focus.
 - Avoid unnecessary decorative cards, gradients, or large rounded elements.
 
-This document describes the interface appearance and panel arrangement. Product capabilities such as isometric project settings, custom tile sizes, grid subdivisions, onion skinning, local project saving, and PNG export are specified in the main Zbit product requirements document and should appear in this layout without changing its overall structure.
+This document describes the interface appearance and panel arrangement. Product capabilities such as isometric project settings, custom tile sizes, grid subdivisions, onion skinning, local project saving, and PNG export are specified in the main Zainypix product requirements document and should appear in this layout without changing its overall structure.
 
 ## 2. Overall window structure
 
@@ -80,8 +80,8 @@ Use the following reference-inspired colors as the initial application theme. Th
 The title bar is a thin strip at the very top.
 
 **Left side:**
-- Small Zbit application icon.
-- Application title: `Zbit - Pixel Editor`.
+- Small Zainypix application icon.
+- Application title: `Zainypix - Pixel Editor`.
 - Current document name may appear after the application name.
 - Show an unsaved-change marker when the document has pending changes.
 
@@ -433,7 +433,7 @@ Shortcuts should be configurable later. Avoid assigning the same shortcut to con
 
 ---
 
-**Product:** Zbit - Pixel Editor  
+**Product:** Zainypix - Pixel Editor<br>
 **UI reference:** Supplied Pixel Art Editor screenshot  
 **Theme:** Dark charcoal / purple with blue active-state accents  
 **Default layout:** Left tools and color panels · Center canvas · Right preview and layers · Bottom animation timeline

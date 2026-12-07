@@ -2,11 +2,11 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "Z-Bit Application",
+            "name": "Zainypix Application",
             "type": "dotnet",
             "request": "launch",
-            "projectPath": "${workspaceFolder}\\Z-Bit.csproj",
-            "preLaunchTask": "build Z-Bit application",
+            "projectPath": "${workspaceFolder}\\Zainypix.csproj",
+            "preLaunchTask": "build Zainypix application",
             "stopAtEntry": false
         }
     ]

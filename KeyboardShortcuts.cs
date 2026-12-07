@@ -346,7 +346,7 @@ internal sealed class KeyboardShortcutStore(string path)
     };
     internal const int CurrentVersion = 1;
     internal const string BackupExtension = ".zbitkeys";
-    internal const string SuggestedBackupFileName = "Zbit-Keyboard-Shortcuts.zbitkeys";
+    internal const string SuggestedBackupFileName = "Zainypix-Keyboard-Shortcuts.zbitkeys";
     private const long MaximumFileLength = 2 * 1024 * 1024;
     private const int MaximumBindings = 256;
     private const string BackupFormat = "zbit-shortcuts";
@@ -394,7 +394,7 @@ internal sealed class KeyboardShortcutStore(string path)
     public void Export(string destinationPath, KeyboardShortcutConfiguration configuration, bool overwriteExisting)
     {
         string fullPath = Path.GetFullPath(destinationPath);
-        var document = new BackupDocument(BackupFormat, CurrentVersion, "Zbit - Pixel Editor",
+        var document = new BackupDocument(BackupFormat, CurrentVersion, "Zainypix",
             IsDefault(configuration) ? "Default" : "Custom", DateTimeOffset.UtcNow,
             CreateEntries(configuration));
         AtomicFile.Write(fullPath, overwriteExisting,

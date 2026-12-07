@@ -22,8 +22,8 @@
     <Compile Include="..\Form1.cs" Link="Form1.cs" />
     <Compile Include="..\Form1.Designer.cs" Link="Form1.Designer.cs" />
     <Compile Include="..\RecentProjectStore.cs" Link="RecentProjectStore.cs" />
-    <EmbeddedResource Include="..\Assets\Zbit.ico" LogicalName="Zainypix.Assets.Zbit.ico" />
-    <EmbeddedResource Include="..\Assets\ZbitLogo.png" LogicalName="Zainypix.Assets.ZbitLogo.png" />
+    <EmbeddedResource Include="..\Assets\Zainypix.ico" LogicalName="Zainypix.Assets.Zainypix.ico" />
+    <EmbeddedResource Include="..\Assets\ZainypixLogo.png" LogicalName="Zainypix.Assets.ZainypixLogo.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\move.png" LogicalName="Zainypix.Assets.Toolbar.move.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\select.png" LogicalName="Zainypix.Assets.Toolbar.select.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\hand.png" LogicalName="Zainypix.Assets.Toolbar.hand.png" />

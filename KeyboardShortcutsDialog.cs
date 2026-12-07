@@ -269,7 +269,7 @@ internal sealed class KeyboardShortcutsDialog : Form
     private void RestoreDefaults()
     {
         if (MessageBox.Show(this,
-            "Replace the current shortcut configuration with Zbit's default shortcuts?",
+            "Replace the current shortcut configuration with Zainypix's default shortcuts?",
             "Restore Defaults", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
             return;
         KeyboardShortcutConfiguration defaults = KeyboardShortcutConfiguration.CreateDefaults();

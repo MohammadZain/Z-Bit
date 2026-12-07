@@ -2,12 +2,12 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "build Z-Bit application",
+            "label": "build Zainypix application",
             "type": "process",
             "command": "dotnet",
             "args": [
                 "build",
-                "${workspaceFolder}\\Z-Bit.csproj",
+                "${workspaceFolder}\\Zainypix.csproj",
                 "--configuration",
                 "Debug"
             ],

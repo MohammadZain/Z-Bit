@@ -68,7 +68,7 @@ static void CheckComposite(PixelProject project, int red, int blue)
 
 static void CheckApplicationIcon()
 {
-    using Stream resource = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zbit.ico")
+    using Stream resource = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zainypix.ico")
         ?? throw new Exception("The application icon resource is missing.");
     using var resourceBytes = new MemoryStream();
     resource.CopyTo(resourceBytes);
@@ -1055,7 +1055,7 @@ try
         TableLayoutPanel sidebarBranding = mainMenuControls.OfType<TableLayoutPanel>()
             .Single(panel => panel.AccessibleName == "Sidebar branding");
         PictureBox appLogo = mainMenuControls.OfType<PictureBox>()
-            .Single(pictureBox => pictureBox.AccessibleName == "Zbit logo");
+            .Single(pictureBox => pictureBox.AccessibleName == "Zainypix logo");
         Button homeNavigationButton = mainMenuControls.OfType<Button>()
             .Single(button => button.Text == "Home");
         Label versionLabel = mainMenuControls.OfType<Label>()

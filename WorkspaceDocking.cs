@@ -733,7 +733,7 @@ internal sealed class WorkspaceDockManager : IDisposable
 
         public FloatingPanelWindow(WorkspaceDockManager manager, string title)
         {
-            Text = $"{title} - Z-Bit";
+            Text = $"{title} - Zainypix";
             DoubleBuffered = true;
             FormBorderStyle = FormBorderStyle.SizableToolWindow;
             StartPosition = FormStartPosition.Manual;

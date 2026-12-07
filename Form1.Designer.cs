@@ -34,7 +34,7 @@ partial class Form1
         ClientSize = new Size(800, 450);
         ForeColor = Color.FromArgb(204, 204, 204);
         StartPosition = FormStartPosition.CenterScreen;
-        Text = "Z-Bit";
+        Text = "Zainypix";
     }
 
     #endregion

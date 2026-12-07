@@ -112,8 +112,8 @@ public partial class Form1 : Form
         Disposed += (_, _) => toolTip.Dispose();
         BackColor = Color.FromArgb(32, 32, 46);
         ForeColor = Color.FromArgb(230, 230, 240);
-        using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zbit.ico")
-            ?? throw new InvalidOperationException("The Zbit application icon resource could not be loaded.");
+        using var iconStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.Zainypix.ico")
+            ?? throw new InvalidOperationException("The Zainypix application icon resource could not be loaded.");
         using var sourceIcon = new System.Drawing.Icon(iconStream);
         var appIcon = (Icon)sourceIcon.Clone();
         Icon = appIcon;
@@ -312,8 +312,8 @@ public partial class Form1 : Form
         };
         sidebarHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, SidebarLogoHeight));
         sidebarHeader.RowStyles.Add(new RowStyle(SizeType.Absolute, SidebarVersionHeight));
-        using var logoStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.ZbitLogo.png")
-            ?? throw new InvalidOperationException("The Zbit logo resource could not be loaded.");
+        using var logoStream = typeof(Form1).Assembly.GetManifestResourceStream("Zainypix.Assets.ZainypixLogo.png")
+            ?? throw new InvalidOperationException("The Zainypix logo resource could not be loaded.");
         using var sourceLogo = Image.FromStream(logoStream);
         var logoImage = new Bitmap(sourceLogo);
         var logo = new PictureBox
@@ -323,7 +323,7 @@ public partial class Form1 : Form
             SizeMode = PictureBoxSizeMode.Zoom,
             Anchor = AnchorStyles.Left,
             Margin = Padding.Empty,
-            AccessibleName = "Zbit logo"
+            AccessibleName = "Zainypix logo"
         };
         logo.Disposed += (_, _) => logoImage.Dispose();
         sidebarHeader.Controls.Add(logo, 0, 0);
@@ -386,12 +386,12 @@ public partial class Form1 : Form
             try
             {
                 var manager = new UpdateManager(new GithubSource(
-                    "https://github.com/MohammadZain/Z-Bit", null, prerelease: false));
+                    "https://github.com/MohammadZain/Zainypix", null, prerelease: false));
                 if (!manager.IsInstalled)
                 {
                     if (!automatic)
                         MessageBox.Show(this,
-                            "Update checks are available after installing Z-Bit with its Velopack installer.",
+                            "Update checks are available after installing Zainypix with its Velopack installer.",
                             "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -3570,7 +3570,7 @@ public partial class Form1 : Form
                 ? $"Isometric {project.GridSettings.TileWidth} x {project.GridSettings.TileHeight}"
                 : "Standard";
             projectLabel.Text = $"{project.Name}{(project.IsDirty ? " *" : "")}  -  {project.Width} x {project.Height} px  -  {modeText}  -  Frame {project.ActiveFrameIndex + 1}/{project.Frames.Count}";
-            Text = $"{project.Name}{(project.IsDirty ? " *" : "")} - Z-Bit";
+            Text = $"{project.Name}{(project.IsDirty ? " *" : "")} - Zainypix";
         }
         bool temporaryEyedropperActive = false;
         Button? temporaryEyedropperReturnTool = null;
@@ -4190,8 +4190,8 @@ public partial class Form1 : Form
         };
 
         var helpMenu = new ToolStripMenuItem("Help");
-        helpMenu.DropDownItems.Add(Command("About Zbit", () =>
-            MessageBox.Show(this, "Zbit - Pixel Editor", "About Zbit",
+        helpMenu.DropDownItems.Add(Command("About Zainypix", () =>
+            MessageBox.Show(this, "Zainypix", "About Zainypix",
                 MessageBoxButtons.OK, MessageBoxIcon.Information)));
         UpdateShortcutMenuDisplays();
         menuStrip.Items.AddRange([fileMenu, editMenu, spriteMenu, layerMenu, frameMenu, selectMenu, viewMenu, helpMenu]);
@@ -4380,7 +4380,7 @@ public partial class Form1 : Form
         using var dialog = new OpenFileDialog
         {
             Title = "Import Keyboard Shortcuts",
-            Filter = "Zbit shortcut backups (*.zbitkeys)|*.zbitkeys|All files (*.*)|*.*",
+            Filter = "Zainypix shortcut backups (*.zbitkeys)|*.zbitkeys|All files (*.*)|*.*",
             FilterIndex = 1,
             CheckFileExists = true,
             Multiselect = false
@@ -4420,7 +4420,7 @@ public partial class Form1 : Form
         using var dialog = new SaveFileDialog
         {
             Title = "Export Keyboard Shortcuts",
-            Filter = "Zbit shortcut backups (*.zbitkeys)|*.zbitkeys",
+            Filter = "Zainypix shortcut backups (*.zbitkeys)|*.zbitkeys",
             FilterIndex = 1,
             AddExtension = true,
             DefaultExt = KeyboardShortcutStore.BackupExtension.TrimStart('.'),
@@ -4685,14 +4685,14 @@ public partial class Form1 : Form
         {
             Controls[0].Dispose();
         }
-        Text = "Z-Bit";
+        Text = "Zainypix";
     }
 
     private void OpenProject()
     {
         using var dialog = new OpenFileDialog
         {
-            Filter = "Zbit projects (*.zbit)|*.zbit",
+            Filter = "Zainypix projects (*.zbit)|*.zbit",
             Title = "Open Project"
         };
         if (dialog.ShowDialog(this) != DialogResult.OK)
@@ -4754,7 +4754,7 @@ public partial class Form1 : Form
         {
             using var dialog = new SaveFileDialog
             {
-                Filter = "Zbit projects (*.zbit)|*.zbit",
+                Filter = "Zainypix projects (*.zbit)|*.zbit",
                 DefaultExt = "zbit",
                 AddExtension = true,
                 OverwritePrompt = false,
@@ -4802,7 +4802,7 @@ public partial class Form1 : Form
         activeCanvas?.FinishStroke();
         if (projects.Any(project => project.HasOffCanvasPixels) &&
             MessageBox.Show(this,
-                "Some projects have pixels outside the canvas. These pixels are kept only for this session and will be lost when Z-Bit closes, even if the projects are saved.\n\nClose anyway?",
+                "Some projects have pixels outside the canvas. These pixels are kept only for this session and will be lost when Zainypix closes, even if the projects are saved.\n\nClose anyway?",
                 "Off-canvas Pixels", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
         {
             e.Cancel = true;

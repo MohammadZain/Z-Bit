@@ -33,7 +33,7 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Release tags must use the vMAJOR.MINOR.PATCH format."
           }
-          dotnet publish Z-Bit.csproj -c Release -r win-x64 --self-contained true `
+          dotnet publish Zainypix.csproj -c Release -r win-x64 --self-contained true `
             -p:Version=$version -o publish
           if ($LASTEXITCODE -ne 0) {
             throw "The application publish failed."
@@ -55,23 +55,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "Could not query existing GitHub releases."
           }
-          $hasPreviousRelease = ($latestRelease | ConvertFrom-Json | Measure-Object).Count -gt 0
-          if ($hasPreviousRelease) {
+          $latestReleaseTag = ($latestRelease | ConvertFrom-Json | Select-Object -First 1).tagName
+          $hasMatchingPackage = $false
+          if ($latestReleaseTag) {
+            $releaseDetails = gh release view $latestReleaseTag --repo $env:GITHUB_REPOSITORY --json assets
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not inspect assets from the latest GitHub release."
+            }
+            $hasMatchingPackage = @((($releaseDetails | ConvertFrom-Json).assets |
+              Where-Object { $_.name -like 'Zainypix-*-full.nupkg' })).Count -gt 0
+          }
+          if ($hasMatchingPackage) {
             & $vpk download github --repoUrl $repositoryUrl
             if ($LASTEXITCODE -ne 0) {
               throw "Could not download the previous Velopack release assets."
             }
           }
 
-          & $vpk pack --packId Zbit.PixelEditor --packVersion $version `
-            --packDir publish --runtime win-x64 --mainExe Z-Bit.exe --packTitle "Z-Bit Pixel Editor" `
-            --icon Assets\Zbit.ico --outputDir Releases
+          & $vpk pack --packId Zainypix --packVersion $version `
+            --packDir publish --runtime win-x64 --mainExe Zainypix.exe --packTitle "Zainypix" `
+            --icon Assets\Zainypix.ico --outputDir Releases
           if ($LASTEXITCODE -ne 0) {
             throw "Velopack packaging failed."
           }
 
           & $vpk upload github --repoUrl $repositoryUrl --publish `
-            --releaseName "Z-Bit $version" --tag $env:GITHUB_REF_NAME
+            --releaseName "Zainypix $version" --tag $env:GITHUB_REF_NAME
           if ($LASTEXITCODE -ne 0) {
             throw "Could not publish the Velopack release."
           }

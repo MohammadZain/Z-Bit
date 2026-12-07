@@ -1,22 +1,22 @@
 Run these commands from the project folder in PowerShell.
 
 Build the Debug configuration:
-dotnet build .\Z-Bit.csproj --configuration Debug
+dotnet build .\Zainypix.csproj --configuration Debug
 
 Run the layer tests:
 dotnet run --project .\Tests\LayerTests.csproj --configuration Debug
 
 Run the app in the Debug configuration:
-dotnet run --project .\Z-Bit.csproj --configuration Debug
+dotnet run --project .\Zainypix.csproj --configuration Debug
 
 Debug in VS Code:
-Open the project folder, set breakpoints, and use the Zbit (Debug)
-configuration in Run and Debug (F5). This launches Zbit's executable so
+Open the project folder, set breakpoints, and use the Zainypix (Debug)
+configuration in Run and Debug (F5). This launches Zainypix's executable so
 Windows uses its application icon.
 Install the C# Dev Kit extension if prompted.
 
 Manual smoke test:
-Run the app and confirm the Zbit logo and window icon appear. Create a project,
+Run the app and confirm the Zainypix logo and window icon appear. Create a project,
 try both Standard and Isometric modes, including the 64 x 32, 128 x 64, and
 96 x 48 presets and a custom tile size. Open Grid settings, change origin
 coordinates and main/subdivision line colors and opacities, try equal and

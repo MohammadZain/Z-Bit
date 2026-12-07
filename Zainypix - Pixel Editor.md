@@ -1,7 +1,7 @@
-# Zbit - Pixel Editor
+﻿# Zainypix - Pixel Editor
 ## Product Requirements & Feature Specification
 
-**Product:** Zbit - Pixel Editor  
+**Product:** Zainypix - Pixel Editor<br>
 **Product type:** Desktop pixel-art editor  
 **Primary purpose:** Create, edit, organize, preview, save, and export static and animated pixel-art sprites.  
 **Signature feature:** A configurable isometric grid with custom tile dimensions, subdivisions, and accurate snapping.
@@ -10,7 +10,7 @@
 
 ## 1. Product vision
 
-Zbit - Pixel Editor is a desktop pixel-art editor for game-asset creation. It should support both ordinary pixel-art workflows and precise isometric asset production. Users can create non-animated sprites or frame-based animations, configure an isometric project to match their game's tile dimensions, and export artwork without editor guides appearing in the final image.
+Zainypix - Pixel Editor is a desktop pixel-art editor for game-asset creation. It should support both ordinary pixel-art workflows and precise isometric asset production. Users can create non-animated sprites or frame-based animations, configure an isometric project to match their game's tile dimensions, and export artwork without editor guides appearing in the final image.
 
 The editor should feel familiar to users of professional image editors: a large central canvas, tool panels, layers, preview, timeline, zoom controls, and reliable local file handling. Navigation must be comfortable on large canvases, including precise zooming and panning without changing the artwork's actual pixel coordinates.
 
@@ -33,12 +33,12 @@ The editor should feel familiar to users of professional image editors: a large 
 The editor provides a searchable **Edit > Keyboard Shortcuts** page, also available from
 **Edit > Preferences > Keyboard Shortcuts**. Changes are validated for reserved keys and
 context-aware conflicts, then saved separately from artwork in
-`%LocalAppData%\Zbit\keyboard-shortcuts.json`. The initial tool bindings are **B** for Pencil,
+`%LocalAppData%\Zainypix\keyboard-shortcuts.json`. The initial tool bindings are **B** for Pencil,
 **E** for Eraser, **G** for Fill, **V** for Move, and **Z** for Zoom.
 
 Pencil and Eraser share a 1-pixel square brush by default. Their crosshair cursor outlines the
 brush footprint; press **]** to grow it and **[** to shrink it, up to 64 pixels.
-While Pencil is selected, hold **Alt** to temporarily use the Eyedropper; Zbit consumes that
+While Pencil is selected, hold **Alt** to temporarily use the Eyedropper; Zainypix consumes that
 modifier during the temporary switch so it does not activate the File menu. Releasing Alt restores Pencil.
 
 Portable backups use the `.zbitkeys` extension and contain versioned, human-readable JSON.
@@ -48,7 +48,7 @@ Each binding records a stable command ID, its context, and modifier/key tokens:
 {
   "format": "zbit-shortcuts",
   "formatVersion": 1,
-  "app": "Zbit - Pixel Editor",
+  "app": "Zainypix - Pixel Editor",
   "profile": "Custom",
   "createdAt": "2026-01-01T00:00:00+00:00",
   "bindings": [
@@ -299,11 +299,11 @@ Grid overlays, guides, selection outlines, onion-skin images, and other editor-o
 
 ## 9. Animation system
 
-Zbit must support both static and animated sprites.
+Zainypix must support both static and animated sprites.
 
 ### 9.1 Static sprites
 
-A project with one frame can be used as a non-animated sprite. It can be saved as a native Zbit project and exported as a PNG.
+A project with one frame can be used as a non-animated sprite. It can be saved as a native Zainypix project and exported as a PNG.
 
 ### 9.2 Frame timeline
 
@@ -347,11 +347,11 @@ Onion-skin images are editor-only visual references. They must not be merged int
 
 ## 10. Local project files and save system
 
-Zbit must provide a normal desktop file workflow similar to Photoshop and other professional creative applications. Users must control where their project files are stored on their own computer.
+Zainypix must provide a normal desktop file workflow similar to Photoshop and other professional creative applications. Users must control where their project files are stored on their own computer.
 
 ### 10.1 Native project file
 
-Use a dedicated Zbit project file extension, proposed as **`.zbit`**. The project file must preserve:
+Use a dedicated Zainypix project file extension, proposed as **`.zbit`**. The project file must preserve:
 - Canvas dimensions and color/transparency information.
 - Project mode (standard or isometric).
 - Isometric tile width and height.
@@ -363,7 +363,7 @@ Use a dedicated Zbit project file extension, proposed as **`.zbit`**. The projec
 - Palette data where applicable.
 - Relevant project-level preferences.
 
-The native format must be versioned so future Zbit releases can safely identify and migrate older projects. Saving the native project must not flatten its layers or animation.
+The native format must be versioned so future Zainypix releases can safely identify and migrate older projects. Saving the native project must not flatten its layers or animation.
 
 ### 10.2 File operations
 
@@ -462,7 +462,7 @@ Export settings should allow integer scaling with nearest-neighbor filtering. Gr
 - Undo / redo.
 - Basic local `.zbit` save and open workflow.
 
-**Milestone:** Create a static sprite, navigate a large canvas comfortably, save it locally, close Zbit, and reopen the project with artwork intact.
+**Milestone:** Create a static sprite, navigate a large canvas comfortably, save it locally, close Zainypix, and reopen the project with artwork intact.
 
 ### Phase 2 — Layers and static PNG export
 
@@ -568,7 +568,7 @@ Features such as advanced brushes, tilemap editing, automatic tile slicing, pale
 
 ---
 
-**Product name:** Zbit - Pixel Editor  
+**Product name:** Zainypix - Pixel Editor<br>
 **Primary purpose:** Static and animated pixel-art sprite creation  
 **Signature feature:** Configurable isometric project grids with custom tile dimensions, subdivisions, and snapping  
 **Navigation standard:** Professional zoom, cursor-centered zoom, and canvas pan controls  

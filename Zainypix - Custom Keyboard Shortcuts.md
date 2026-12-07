@@ -1,7 +1,7 @@
-# Zbit - Custom Keyboard Shortcuts System
+﻿# Zainypix - Custom Keyboard Shortcuts System
 ## Feature Specification & Implementation Plan
 
-**Product:** Zbit - Pixel Editor  
+**Product:** Zainypix - Pixel Editor<br>
 **Feature:** Custom Keyboard Shortcuts and Local Backup / Restore  
 **Document type:** Product requirements and technical behavior specification
 
@@ -9,9 +9,9 @@
 
 ## 1. Purpose
 
-Zbit must allow users to customize keyboard shortcuts for editor commands. Users should be able to change a shortcut, remove a shortcut, restore the default bindings, and save a portable shortcut backup file on their computer.
+Zainypix must allow users to customize keyboard shortcuts for editor commands. Users should be able to change a shortcut, remove a shortcut, restore the default bindings, and save a portable shortcut backup file on their computer.
 
-The important requirement is that users must know and confirm the exact local file path before Zbit writes the portable backup. If their shortcuts are later lost, they can select that file and restore their custom shortcut setup.
+The important requirement is that users must know and confirm the exact local file path before Zainypix writes the portable backup. If their shortcuts are later lost, they can select that file and restore their custom shortcut setup.
 
 Shortcut settings must be independent of individual artwork projects. Opening a different sprite or animation must not unexpectedly change the user's keyboard shortcuts.
 
@@ -42,7 +42,7 @@ The dedicated settings page should be accessible with a default shortcut, if one
 
 ## 4. Keyboard Shortcuts settings window
 
-Use the existing Zbit visual language:
+Use the existing Zainypix visual language:
 - Dark charcoal / purple background.
 - Light text.
 - Blue selection and active-control states.
@@ -85,12 +85,12 @@ Changes should be validated before they are applied. Do not silently replace an 
 1. User opens Keyboard Shortcuts.
 2. User searches for a command or selects a category.
 3. User selects the command's shortcut field or presses `Change`.
-4. Zbit displays `Press the new shortcut...`.
+4. Zainypix displays `Press the new shortcut...`.
 5. User presses the desired key combination.
-6. Zbit displays the captured combination.
-7. Zbit checks for conflicts and reserved combinations.
+6. Zainypix displays the captured combination.
+7. Zainypix checks for conflicts and reserved combinations.
 8. If valid, the user confirms the assignment.
-9. Zbit applies the new binding and saves the active shortcut configuration locally.
+9. Zainypix applies the new binding and saves the active shortcut configuration locally.
 
 ### Supported key combinations
 
@@ -121,7 +121,7 @@ Do not treat a modifier key pressed alone as a complete shortcut.
 
 ## 6. Shortcut categories and command registry
 
-Every shortcut must point to a registered Zbit command, not directly to a UI button or an arbitrary code callback.
+Every shortcut must point to a registered Zainypix command, not directly to a UI button or an arbitrary code callback.
 
 Suggested categories and commands include:
 
@@ -205,7 +205,7 @@ The command registry should be the source of truth for command names, categories
 The same key combination can be useful for different commands in different contexts, but ambiguity must be avoided.
 
 Support defined contexts such as:
-- **Global:** Available throughout Zbit.
+- **Global:** Available throughout Zainypix.
 - **Canvas:** Active when the canvas has focus.
 - **Timeline:** Active when the animation timeline has focus.
 - **Text Input:** Normal typing behavior takes priority.
@@ -216,12 +216,12 @@ Rules:
 - Canvas-specific shortcuts must not trigger while the user is typing in a text field.
 - Timeline shortcuts should work when the timeline has focus.
 - If two commands in the same effective context use the same key combination, show a conflict.
-- Context-specific duplicates may be allowed only when Zbit can determine the active context unambiguously.
+- Context-specific duplicates may be allowed only when Zainypix can determine the active context unambiguously.
 - Display the context beside a command when it affects where the shortcut works.
 
 ## 8. Conflict detection and validation
 
-Zbit must check a proposed shortcut before applying it.
+Zainypix must check a proposed shortcut before applying it.
 
 When a conflict is found, show:
 - The new command.
@@ -281,9 +281,9 @@ There are two separate forms of storage.
 
 ### 10.1 Active application settings
 
-Zbit must automatically save the currently active shortcut configuration to its normal local application settings location whenever the user confirms a valid change.
+Zainypix must automatically save the currently active shortcut configuration to its normal local application settings location whenever the user confirms a valid change.
 
-This is the working configuration used the next time Zbit launches.
+This is the working configuration used the next time Zainypix launches.
 
 The settings location should follow the operating system's standard per-user application-data location. Do not hard-code one Windows-only path into the application.
 
@@ -300,7 +300,7 @@ Users must be able to create a separate backup file and save it anywhere they ch
 
 Suggested default filename:
 
-`Zbit-Keyboard-Shortcuts.zbitkeys`
+`Zainypix-Keyboard-Shortcuts.zbitkeys`
 
 Suggested file extension:
 
@@ -317,7 +317,7 @@ This is a required part of the feature.
 When the user selects `Export / Backup Shortcuts`:
 
 1. Open the operating system's Save File dialog.
-2. Suggest the filename `Zbit-Keyboard-Shortcuts.zbitkeys`.
+2. Suggest the filename `Zainypix-Keyboard-Shortcuts.zbitkeys`.
 3. Allow the user to choose a folder and change the filename.
 4. Show the final full destination path before writing the file.
 5. Ask the user to confirm: `Save shortcut backup to this location?`
@@ -329,12 +329,12 @@ Example confirmation:
 ```text
 Save shortcut backup to this location?
 
-C:\Users\User\Documents\Zbit Backups\Zbit-Keyboard-Shortcuts.zbitkeys
+C:\Users\User\Documents\Zainypix Backups\Zainypix-Keyboard-Shortcuts.zbitkeys
 
 [Cancel] [Confirm Save]
 ```
 
-The example path is illustrative only. Zbit must use the actual path selected by the user; it must never assume or invent a user directory.
+The example path is illustrative only. Zainypix must use the actual path selected by the user; it must never assume or invent a user directory.
 
 ### File safety rules
 
@@ -354,7 +354,7 @@ Add `Import Shortcuts` to the Keyboard Shortcuts page and File menu.
 1. User selects `Import Shortcuts`.
 2. Open a file picker filtered for `.zbitkeys` files, with an option to show all files.
 3. User selects a backup file.
-4. Zbit reads and validates the file without changing the active configuration.
+4. Zainypix reads and validates the file without changing the active configuration.
 5. Show a summary:
    - Backup profile name.
    - Number of shortcuts included.
@@ -381,7 +381,7 @@ A future advanced option may support merging imported shortcuts with the current
 Provide a `Restore Defaults` button.
 
 When selected:
-1. Explain that custom bindings will be replaced by Zbit's default shortcuts.
+1. Explain that custom bindings will be replaced by Zainypix's default shortcuts.
 2. Offer Cancel and Restore Defaults.
 3. Apply the default map only after confirmation.
 4. Save the resulting active configuration locally.
@@ -415,7 +415,7 @@ Example structure:
 {
   "format": "zbit-shortcuts",
   "formatVersion": 1,
-  "app": "Zbit - Pixel Editor",
+  "app": "Zainypix - Pixel Editor",
   "profile": "Custom",
   "createdAt": "2026-12-05T00:00:00Z",
   "bindings": [
@@ -449,7 +449,7 @@ This is an illustrative schema. The implementation must use one consistent key n
 - Do not store executable scripts or arbitrary callbacks.
 - Unknown command IDs must be ignored or reported safely.
 - Preserve forward compatibility where practical.
-- Allow Zbit to migrate older supported versions to the current format.
+- Allow Zainypix to migrate older supported versions to the current format.
 
 ## 16. Reliability and data protection
 
@@ -528,7 +528,7 @@ This is an illustrative schema. The implementation must use one consistent key n
 - [ ] Context-specific shortcuts do not interfere with text entry.
 - [ ] Restore Defaults works after confirmation.
 - [ ] Valid custom changes are saved to local application settings.
-- [ ] Shortcuts are restored automatically when Zbit restarts.
+- [ ] Shortcuts are restored automatically when Zainypix restarts.
 - [ ] Export opens a local Save File dialog.
 - [ ] The proposed filename uses the `.zbitkeys` extension.
 - [ ] The full selected path is shown before the backup is written.
@@ -544,15 +544,15 @@ This is an illustrative schema. The implementation must use one consistent key n
 
 ## 19. Important product decisions
 
-1. **Active settings vs backup file:** Zbit automatically maintains the active shortcut settings locally. The `.zbitkeys` file is a separate portable backup controlled by the user.
-2. **Path confirmation:** Zbit must show the exact destination path and receive confirmation before writing a portable backup.
+1. **Active settings vs backup file:** Zainypix automatically maintains the active shortcut settings locally. The `.zbitkeys` file is a separate portable backup controlled by the user.
+2. **Path confirmation:** Zainypix must show the exact destination path and receive confirmation before writing a portable backup.
 3. **No silent conflicts:** A new shortcut cannot silently take a shortcut already used by another command.
 4. **Safe restore:** Validate first, preview the result, and only then replace the active configuration.
-5. **Project independence:** Keyboard shortcuts belong to the Zbit application/user configuration, not to individual sprite projects.
+5. **Project independence:** Keyboard shortcuts belong to the Zainypix application/user configuration, not to individual sprite projects.
 
 ---
 
 **Feature name:** Custom Keyboard Shortcuts  
 **Portable backup extension:** `.zbitkeys`  
-**Suggested backup filename:** `Zbit-Keyboard-Shortcuts.zbitkeys`  
+**Suggested backup filename:** `Zainypix-Keyboard-Shortcuts.zbitkeys`<br>
 **Primary recovery method:** Import the saved `.zbitkeys` file and confirm replacing the current shortcut configuration
