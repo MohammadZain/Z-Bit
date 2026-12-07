@@ -1,0 +1,77 @@
+name: Velopack Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VPK_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Run tests
+        run: dotnet run --project Tests\LayerTests.csproj -c Release
+
+      - name: Publish self-contained Windows app
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Release tags must use the vMAJOR.MINOR.PATCH format."
+          }
+          dotnet publish Z-Bit.csproj -c Release -r win-x64 --self-contained true `
+            -p:Version=$version -o publish
+          if ($LASTEXITCODE -ne 0) {
+            throw "The application publish failed."
+          }
+
+      - name: Package and publish release
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          $toolDirectory = Join-Path $env:RUNNER_TEMP 'velopack-tools'
+          dotnet tool install --tool-path $toolDirectory vpk --version 1.2.161
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not install the Velopack CLI."
+          }
+
+          $vpk = Join-Path $toolDirectory 'vpk.exe'
+          $repositoryUrl = "https://github.com/$env:GITHUB_REPOSITORY"
+          $latestRelease = gh release list --repo $env:GITHUB_REPOSITORY --limit 1 --json tagName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not query existing GitHub releases."
+          }
+          $hasPreviousRelease = ($latestRelease | ConvertFrom-Json | Measure-Object).Count -gt 0
+          if ($hasPreviousRelease) {
+            & $vpk download github --repoUrl $repositoryUrl
+            if ($LASTEXITCODE -ne 0) {
+              throw "Could not download the previous Velopack release assets."
+            }
+          }
+
+          & $vpk pack --packId Zbit.PixelEditor --packVersion $version `
+            --packDir publish --mainExe Z-Bit.exe --packTitle "Z-Bit Pixel Editor" `
+            --icon Assets\Zbit.ico --outputDir Releases
+          if ($LASTEXITCODE -ne 0) {
+            throw "Velopack packaging failed."
+          }
+
+          & $vpk upload github --repoUrl $repositoryUrl --publish `
+            --releaseName "Z-Bit $version" --tag $env:GITHUB_REF_NAME
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not publish the Velopack release."
+          }

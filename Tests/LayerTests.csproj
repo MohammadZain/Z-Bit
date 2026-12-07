@@ -68,4 +68,7 @@
     <EmbeddedResource Include="..\Assets\Toolbar\align-horizontal.png" LogicalName="Zainypix.Assets.Toolbar.align-horizontal.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\align-vertical.png" LogicalName="Zainypix.Assets.Toolbar.align-vertical.png" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
+  </ItemGroup>
 </Project>

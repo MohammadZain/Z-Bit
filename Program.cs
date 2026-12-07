@@ -1,3 +1,5 @@
+using Velopack;
+
 namespace Zainypix;
 
 static class Program
@@ -8,6 +10,7 @@ static class Program
     [STAThread]
     static void Main()
     {
+        VelopackApp.Build().Run();
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.SetColorMode(SystemColorMode.Dark);
         Application.EnableVisualStyles();

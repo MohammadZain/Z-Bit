@@ -1320,6 +1320,32 @@ try
         typeof(Form1).GetMethod("WndProc", flags)!.Invoke(moveForm, [bareAltMenuCommand]);
         Check(!(bool)suppressAltMenuField.GetValue(moveForm)! && !editorMenuStrip.Focused,
             "The bare Alt system command activated the menu strip.");
+        ((Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Fill bucket")).PerformClick();
+        Check((bool)canvasType.GetProperty("IsFill", flags)!.GetValue(canvas)!,
+            "The Fill bucket tool was not selected before testing its temporary Eyedropper.");
+        using Bitmap fillSampleComposite = moveProject.CreateComposite();
+        Color expectedFillSample = fillSampleComposite.GetPixel(5, 0);
+        RectangleF fillSampleBounds = (RectangleF)canvasType.GetProperty("ViewBounds", flags)!.GetValue(canvas)!;
+        Point fillSamplePoint = new(
+            (int)Math.Floor(fillSampleBounds.Left + 5.5f * fillSampleBounds.Width / moveProject.Width),
+            (int)Math.Floor(fillSampleBounds.Top + 0.5f * fillSampleBounds.Height / moveProject.Height));
+        var fillAltDown = new KeyEventArgs(Keys.Menu);
+        formKeyDown.Invoke(moveForm, [fillAltDown]);
+        Check(fillAltDown.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)!,
+            "Holding Alt while using Fill did not temporarily select Eyedropper.");
+        mouseDown.Invoke(canvas, [new MouseEventArgs(
+            MouseButtons.Left, 1, fillSamplePoint.X, fillSamplePoint.Y, 0)]);
+        Check((bool)canvasType.GetProperty("IsEyedropper", flags)!.GetValue(canvas)! &&
+            ((Color)canvasType.GetProperty("DrawingColor", flags)!.GetValue(canvas)!).ToArgb() ==
+                expectedFillSample.ToArgb(),
+            "Alt-clicking while using Fill did not sample the canvas color.");
+        var fillAltUp = new KeyEventArgs(Keys.Menu);
+        formKeyUp.Invoke(moveForm, [fillAltUp]);
+        Check(fillAltUp.SuppressKeyPress &&
+            (bool)canvasType.GetProperty("IsFill", flags)!.GetValue(canvas)!,
+            "Releasing Alt did not restore the Fill bucket tool.");
         CheckToolShortcut(Keys.V, "IsMove");
 
         PixelLayer bottomLayer = moveProject.ActiveLayer;
@@ -2764,11 +2790,47 @@ try
 
         CheckBox onionToggle = (CheckBox)ControlsWithin(onionForm).Single(control =>
             control.AccessibleName == "Enable onion skin");
+        var onionOpacityControl = (Button)ControlsWithin(onionForm).Single(control =>
+            control.AccessibleName == "Onion skin opacity control");
+        Check(onionOpacityControl.Text == "Opacity: 38%" &&
+            onionOpacityControl.Cursor == Cursors.SizeWE,
+            "The opacity control did not show its current percentage with a horizontal-adjustment cursor.");
         onionToggle.Checked = true;
+        onionOpacityControl.PerformClick();
+        Application.DoEvents();
+        Form onionOpacityPopup = Application.OpenForms.Cast<Form>().Single(form =>
+            form.AccessibleName == "Onion skin opacity slider popup");
+        var onionOpacity = (TrackBar)ControlsWithin(onionOpacityPopup).Single(control =>
+            control.AccessibleName == "Onion skin opacity percentage");
+        Check(onionOpacity.Orientation == Orientation.Vertical && onionOpacity.Minimum == 0 &&
+            onionOpacity.Maximum == 100 && onionOpacity.Value == 38,
+            "Opening the opacity control did not show the vertical percentage slider.");
+        onionOpacity.Value = 50;
+        Check(onionOpacityControl.Text == "Opacity: 50%",
+            "Changing the onion opacity slider did not update the toolbar percentage.");
         Application.DoEvents();
 
         Control onionCanvas = ControlsWithin(onionForm).Single(control =>
             control.GetType().Name == "EditorCanvas");
+        Check((byte)onionCanvas.GetType().GetProperty("OnionSkinOpacity",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(onionCanvas)! == 128,
+            "The percentage slider did not set the expected onion opacity.");
+        var opacityMouseDown = typeof(Control).GetMethod("OnMouseDown",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var opacityMouseMove = typeof(Control).GetMethod("OnMouseMove",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var opacityMouseUp = typeof(Control).GetMethod("OnMouseUp",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        opacityMouseDown.Invoke(onionOpacityControl,
+            [new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0)]);
+        opacityMouseMove.Invoke(onionOpacityControl,
+            [new MouseEventArgs(MouseButtons.Left, 0, 22, 10, 0)]);
+        opacityMouseUp.Invoke(onionOpacityControl,
+            [new MouseEventArgs(MouseButtons.Left, 1, 22, 10, 0)]);
+        Check(onionOpacity.Value == 62 && onionOpacityControl.Text == "Opacity: 62%",
+            "Dragging horizontally on the opacity text did not adjust the percentage.");
+        onionOpacityPopup.Hide();
         onionCanvas.Invalidate();
         Application.DoEvents();
         using var renderedCanvas = new Bitmap(onionCanvas.Width, onionCanvas.Height);

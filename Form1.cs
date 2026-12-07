@@ -2,8 +2,12 @@ using System.ComponentModel;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Velopack;
+using Velopack.Exceptions;
+using Velopack.Sources;
 
 namespace Zainypix;
 
@@ -338,7 +342,7 @@ public partial class Form1 : Form
             Padding = new Padding(0, navigationTopPadding, 0, 0)
         };
 
-        Button SidebarButton(string text, Action action, bool outlined = false)
+        Button SidebarButton(string text, Action? action, bool outlined = false)
         {
             var button = CreateButton(text);
             button.Size = new Size(SidebarActionWidth, 36);
@@ -348,7 +352,8 @@ public partial class Form1 : Form
             button.AccessibleName = text;
             button.FlatAppearance.BorderColor = Color.FromArgb(90, 90, 110);
             button.FlatAppearance.BorderSize = outlined ? 1 : 0;
-            button.Click += (_, _) => action();
+            if (action is not null)
+                button.Click += (_, _) => action();
             return button;
         }
 
@@ -359,11 +364,61 @@ public partial class Form1 : Form
         navigation.Controls.Add(SidebarButton("Open", OpenProject, outlined: true));
         navigation.Controls.Add(SidebarButton("Recover Autosaves...", () => OfferRecovery(crashedOnly: false)));
         sidebarLayout.Controls.Add(navigation, 0, 1);
-        var updateButton = SidebarButton("Check for Updates", () =>
-            MessageBox.Show(this, "Update checking is not connected yet.", "Check for Updates",
-                MessageBoxButtons.OK, MessageBoxIcon.Information));
+        var updateButton = SidebarButton("Check for Updates", null);
         updateButton.Margin = Padding.Empty;
+        updateButton.Click += async (_, _) => await CheckForUpdatesAsync();
         sidebarLayout.Controls.Add(updateButton, 0, 2);
+
+        async Task CheckForUpdatesAsync()
+        {
+            updateButton.Enabled = false;
+            string originalText = updateButton.Text;
+            try
+            {
+                var manager = new UpdateManager(new GithubSource(
+                    "https://github.com/MohammadZain/Z-Bit", null, prerelease: false));
+                if (!manager.IsInstalled)
+                {
+                    MessageBox.Show(this,
+                        "Update checks are available after installing Z-Bit with its Velopack installer.",
+                        "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                UpdateInfo? update = await manager.CheckForUpdatesAsync();
+                if (update is null)
+                {
+                    MessageBox.Show(this, "You are using the latest version.", "Check for Updates",
+                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                string version = update.TargetFullRelease.Version.ToString();
+                if (MessageBox.Show(this, $"Version {version} is available. Download and restart now?",
+                    "Update Available", MessageBoxButtons.YesNo, MessageBoxIcon.Information) != DialogResult.Yes)
+                {
+                    return;
+                }
+
+                updateButton.Text = "Downloading update...";
+                IProgress<int> progress = new Progress<int>(percentage =>
+                    updateButton.Text = $"Downloading update: {percentage}%");
+                await manager.DownloadUpdatesAsync(update, progress.Report);
+                manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException or
+                NotInstalledException or AcquireLockFailedException or ChecksumFailedException)
+            {
+                MessageBox.Show(this, $"Could not check or install updates:\n{exception.Message}",
+                    "Update Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                updateButton.Text = originalText;
+                updateButton.Enabled = true;
+            }
+        }
+
         sidebar.Controls.Add(sidebarLayout);
         layout.Controls.Add(sidebar, 0, 0);
 
@@ -1919,25 +1974,80 @@ public partial class Form1 : Form
             Margin = new Padding(5, 8, 2, 3)
         });
         timelineControls.Controls.Add(onionFrameCount);
-        var onionOpacity = new NumericUpDown
-        {
-            Minimum = 0,
-            Maximum = 255,
-            Value = 96,
-            Width = 55,
-            Enabled = false,
-            BackColor = ButtonColor,
-            ForeColor = ForeColor,
-            AccessibleName = "Onion skin opacity",
-            Margin = new Padding(2, 3, 3, 3)
-        };
-        timelineControls.Controls.Add(new Label
+        var onionOpacityPopup = new Form
         {
             Text = "Opacity",
-            AutoSize = true,
-            Margin = new Padding(5, 8, 2, 3)
-        });
-        timelineControls.Controls.Add(onionOpacity);
+            StartPosition = FormStartPosition.Manual,
+            FormBorderStyle = FormBorderStyle.FixedToolWindow,
+            ControlBox = false,
+            ShowInTaskbar = false,
+            ClientSize = new Size(76, 226),
+            BackColor = PanelColor,
+            ForeColor = ForeColor,
+            KeyPreview = true,
+            AccessibleName = "Onion skin opacity slider popup"
+        };
+        var onionOpacityPopupLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(3)
+        };
+        onionOpacityPopupLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+        onionOpacityPopupLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var onionOpacityPopupLabel = new Label
+        {
+            Text = "38%",
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleCenter,
+            AccessibleName = "Onion skin opacity readout"
+        };
+        var onionOpacity = new TrackBar
+        {
+            Minimum = 0,
+            Maximum = 100,
+            Value = 38,
+            Orientation = Orientation.Vertical,
+            TickFrequency = 10,
+            TickStyle = TickStyle.Both,
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            BackColor = PanelColor,
+            AccessibleName = "Onion skin opacity percentage",
+            AccessibleDescription = "Set onion skin opacity from 0 to 100 percent."
+        };
+        onionOpacityPopupLayout.Controls.Add(onionOpacityPopupLabel, 0, 0);
+        onionOpacityPopupLayout.Controls.Add(onionOpacity, 0, 1);
+        onionOpacityPopup.Controls.Add(onionOpacityPopupLayout);
+        var onionOpacityControl = CreateButton("Opacity: 38%");
+        onionOpacityControl.AutoSize = true;
+        onionOpacityControl.Enabled = false;
+        onionOpacityControl.Cursor = Cursors.SizeWE;
+        onionOpacityControl.AccessibleName = "Onion skin opacity control";
+        onionOpacityControl.AccessibleDescription =
+            "Click to open the vertical slider, or drag left or right to adjust opacity.";
+        onionOpacityControl.Margin = new Padding(5, 3, 3, 3);
+        toolTip.SetToolTip(onionOpacityControl, onionOpacityControl.AccessibleDescription);
+        timelineControls.Controls.Add(onionOpacityControl);
+        onionOpacityPopup.Deactivate += (_, _) => onionOpacityPopup.Hide();
+        onionOpacityPopup.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape)
+            {
+                onionOpacityPopup.Hide();
+                e.SuppressKeyPress = true;
+            }
+        };
+        onionOpacityPopup.FormClosing += (_, e) =>
+        {
+            if (!timelineControls.IsDisposed)
+            {
+                e.Cancel = true;
+                onionOpacityPopup.Hide();
+            }
+        };
+        timelineControls.Disposed += (_, _) => onionOpacityPopup.Dispose();
         Color previousOnionTint = Color.FromArgb(235, 80, 80);
         Color nextOnionTint = Color.FromArgb(75, 170, 245);
         Button CreateTintButton(string text, string accessibleName, Color tint)
@@ -2142,7 +2252,10 @@ public partial class Form1 : Form
         {
             bool enabled = onionSkinEnabled.Checked;
             previousOnionEnabled.Enabled = nextOnionEnabled.Enabled = onionFrameCount.Enabled =
-                onionOpacity.Enabled = previousTintButton.Enabled = nextTintButton.Enabled = enabled;
+                onionOpacityControl.Enabled = onionOpacity.Enabled =
+                    previousTintButton.Enabled = nextTintButton.Enabled = enabled;
+            if (!enabled)
+                onionOpacityPopup.Hide();
         }
         void UpdateOnionSkinSettings()
         {
@@ -2150,10 +2263,34 @@ public partial class Form1 : Form
             canvas.ShowPreviousOnionFrames = previousOnionEnabled.Checked;
             canvas.ShowNextOnionFrames = nextOnionEnabled.Checked;
             canvas.OnionSkinFrameCount = (int)onionFrameCount.Value;
-            canvas.OnionSkinOpacity = (byte)onionOpacity.Value;
+            canvas.OnionSkinOpacity = (byte)Math.Round(onionOpacity.Value * 255.0 / 100);
+            onionOpacityControl.Text = $"Opacity: {onionOpacity.Value}%";
+            onionOpacityPopupLabel.Text = $"{onionOpacity.Value}%";
             canvas.PreviousOnionTint = previousOnionTint;
             canvas.NextOnionTint = nextOnionTint;
             canvas.Invalidate();
+        }
+        void ShowOnionOpacityPopup()
+        {
+            if (!onionSkinEnabled.Checked)
+                return;
+            if (onionOpacityPopup.Visible)
+            {
+                onionOpacityPopup.Activate();
+                return;
+            }
+
+            Rectangle workingArea = Screen.FromControl(onionOpacityControl).WorkingArea;
+            Point anchor = onionOpacityControl.PointToScreen(Point.Empty);
+            int left = anchor.X + (onionOpacityControl.Width - onionOpacityPopup.Width) / 2;
+            int top = anchor.Y - onionOpacityPopup.Height - 4;
+            if (top < workingArea.Top)
+                top = anchor.Y + onionOpacityControl.Height + 4;
+            left = Math.Clamp(left, workingArea.Left, workingArea.Right - onionOpacityPopup.Width);
+            top = Math.Clamp(top, workingArea.Top, workingArea.Bottom - onionOpacityPopup.Height);
+            onionOpacityPopup.Location = new Point(left, top);
+            onionOpacityPopup.Show(this);
+            onionOpacityPopup.Activate();
         }
         void SetTintButtonColor(Button button, Color tint)
         {
@@ -2162,21 +2299,107 @@ public partial class Form1 : Form
         }
         void ChooseOnionTint(bool previous)
         {
-            using var dialog = new ColorDialog
+            using var dialog = new Form
             {
-                Color = previous ? previousOnionTint : nextOnionTint,
-                FullOpen = true
+                Text = previous ? "Choose Previous Onion Tint" : "Choose Next Onion Tint",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false,
+                MaximizeBox = false,
+                ShowInTaskbar = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = BackColor,
+                ForeColor = ForeColor
             };
-            if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            if (previous)
+            var content = new FlowLayoutPanel
             {
-                previousOnionTint = dialog.Color;
-                SetTintButtonColor(previousTintButton, previousOnionTint);
+                AutoSize = true,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                Padding = new Padding(12)
+            };
+            content.Controls.Add(new Label
+            {
+                Text = $"Palette: {activePalette.Name}",
+                AutoSize = true,
+                Margin = new Padding(3, 3, 3, 8)
+            });
+            var swatches = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                Width = 264,
+                MaximumSize = new Size(264, 0),
+                WrapContents = true,
+                BackColor = PanelColor,
+                Padding = new Padding(3),
+                Margin = new Padding(3)
+            };
+            if (paletteColors.Count == 0)
+            {
+                swatches.Controls.Add(new Label
+                {
+                    Text = "This palette has no colors.",
+                    AutoSize = true,
+                    Margin = new Padding(3)
+                });
             }
             else
             {
-                nextOnionTint = dialog.Color;
-                SetTintButtonColor(nextTintButton, nextOnionTint);
+                foreach (Color color in paletteColors.ToArray())
+                {
+                    string colorName = ColorHex.Format(color);
+                    var swatch = new Button
+                    {
+                        Size = new Size(42, 32),
+                        BackColor = color,
+                        ForeColor = color.GetBrightness() < 0.55f ? Color.White : Color.Black,
+                        FlatStyle = FlatStyle.Flat,
+                        Margin = new Padding(2),
+                        AccessibleName = $"Palette color {colorName}"
+                    };
+                    swatch.FlatAppearance.BorderColor = Color.FromArgb(90, 90, 100);
+                    swatch.FlatAppearance.BorderSize = 1;
+                    toolTip.SetToolTip(swatch, colorName);
+                    swatch.Click += (_, _) =>
+                    {
+                        dialog.Tag = color;
+                        dialog.DialogResult = DialogResult.OK;
+                    };
+                    swatches.Controls.Add(swatch);
+                }
+            }
+            content.Controls.Add(swatches);
+            var buttons = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft,
+                Width = 264,
+                WrapContents = false,
+                Margin = new Padding(3, 8, 3, 3)
+            };
+            var cancelButton = new Button
+            {
+                Text = "Cancel",
+                AutoSize = true,
+                DialogResult = DialogResult.Cancel,
+                Margin = new Padding(3)
+            };
+            buttons.Controls.Add(cancelButton);
+            content.Controls.Add(buttons);
+            dialog.Controls.Add(content);
+            dialog.CancelButton = cancelButton;
+            if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Tag is not Color selectedTint)
+                return;
+            if (previous)
+            {
+                previousOnionTint = selectedTint;
+                SetTintButtonColor(previousTintButton, selectedTint);
+            }
+            else
+            {
+                nextOnionTint = selectedTint;
+                SetTintButtonColor(nextTintButton, selectedTint);
             }
             UpdateOnionSkinSettings();
         }
@@ -2189,6 +2412,42 @@ public partial class Form1 : Form
         nextOnionEnabled.CheckedChanged += (_, _) => UpdateOnionSkinSettings();
         onionFrameCount.ValueChanged += (_, _) => UpdateOnionSkinSettings();
         onionOpacity.ValueChanged += (_, _) => UpdateOnionSkinSettings();
+        int opacityDragStartX = 0;
+        int opacityDragStartValue = 0;
+        bool opacityDragMoved = false;
+        onionOpacityControl.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left || !onionOpacityControl.Enabled)
+                return;
+            opacityDragStartX = e.X;
+            opacityDragStartValue = onionOpacity.Value;
+            opacityDragMoved = false;
+            onionOpacityControl.Capture = true;
+        };
+        onionOpacityControl.MouseMove += (_, e) =>
+        {
+            if (!onionOpacityControl.Capture || e.Button != MouseButtons.Left)
+                return;
+            int delta = e.X - opacityDragStartX;
+            if (delta == 0)
+                return;
+            opacityDragMoved = true;
+            onionOpacity.Value = Math.Clamp(opacityDragStartValue + delta, 0, 100);
+        };
+        onionOpacityControl.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                onionOpacityControl.Capture = false;
+        };
+        onionOpacityControl.Click += (_, _) =>
+        {
+            if (opacityDragMoved)
+            {
+                opacityDragMoved = false;
+                return;
+            }
+            ShowOnionOpacityPopup();
+        };
         previousTintButton.Click += (_, _) => ChooseOnionTint(true);
         nextTintButton.Click += (_, _) => ChooseOnionTint(false);
         UpdateOnionSkinSettings();
@@ -3230,10 +3489,14 @@ public partial class Form1 : Form
             Text = $"{project.Name}{(project.IsDirty ? " *" : "")} - Z-Bit";
         }
         bool temporaryEyedropperActive = false;
+        Button? temporaryEyedropperReturnTool = null;
         void SelectTool(Button tool)
         {
             if (temporaryEyedropperActive && tool != eyedropper)
+            {
                 temporaryEyedropperActive = false;
+                temporaryEyedropperReturnTool = null;
+            }
             canvas.FinishStrokePreservingFloatingSelection();
             canvas.IsPencil = tool == pencil;
             if (!canvas.IsPencil) canvas.ResetPencilAnchor();
@@ -3310,8 +3573,10 @@ public partial class Form1 : Form
         {
             if (!temporaryEyedropperActive) return;
             temporaryEyedropperActive = false;
+            Button? returnTool = temporaryEyedropperReturnTool;
+            temporaryEyedropperReturnTool = null;
             if (canvas.IsEyedropper)
-                SelectTool(pencil);
+                SelectTool(returnTool ?? pencil);
         }
         foreach (Button tool in new[] { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand })
         {
@@ -3655,9 +3920,10 @@ public partial class Form1 : Form
             if (e.Alt || e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu)
                 SetZoomModifierIcon(true);
             if ((e.KeyCode is Keys.Menu or Keys.LMenu or Keys.RMenu) &&
-                canvas.IsPencil && !IsArrowInputFocused(this))
+                (canvas.IsPencil || canvas.IsFill) && !IsArrowInputFocused(this))
             {
                 temporaryEyedropperActive = true;
+                temporaryEyedropperReturnTool = canvas.IsFill ? fill : pencil;
                 SelectTool(eyedropper);
             }
             if (temporaryEyedropperActive &&

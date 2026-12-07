@@ -18,4 +18,8 @@
     <EmbeddedResource Include="Assets\Toolbar\*.png" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Velopack" Version="1.2.161" />
+  </ItemGroup>
+
 </Project>
