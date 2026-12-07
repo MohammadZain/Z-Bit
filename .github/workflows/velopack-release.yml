@@ -64,7 +64,7 @@ jobs:
           }
 
           & $vpk pack --packId Zbit.PixelEditor --packVersion $version `
-            --packDir publish --mainExe Z-Bit.exe --packTitle "Z-Bit Pixel Editor" `
+            --packDir publish --runtime win-x64 --mainExe Z-Bit.exe --packTitle "Z-Bit Pixel Editor" `
             --icon Assets\Zbit.ico --outputDir Releases
           if ($LASTEXITCODE -ne 0) {
             throw "Velopack packaging failed."

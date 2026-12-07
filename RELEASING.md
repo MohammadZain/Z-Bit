@@ -10,7 +10,7 @@ To publish a release:
 1. Set the `<Version>` in `Z-Bit.csproj` to the release version.
 2. Commit and push that change to `main`.
 3. Push a matching tag, for example `v1.0.1`.
-4. Download `Zbit.PixelEditor-Setup.exe` from that GitHub Release to install the app.
+4. Download `Zbit.PixelEditor-win-Setup.exe` from that GitHub Release to install the app.
 
 Velopack-installed copies check stable GitHub Releases when Z-Bit opens and through
 the **Check for Updates** action. When an update is found, Z-Bit asks before
