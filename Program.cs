@@ -15,6 +15,14 @@ static class Program
         Application.SetColorMode(SystemColorMode.Dark);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+
+        using (var splash = new StartupSplashForm())
+        {
+            splash.ShowDialog();
+            if (!splash.StartupCompleted)
+                return;
+        }
+
         Application.Run(new Form1());
     }    
 }

@@ -447,55 +447,16 @@ public partial class Form1 : Form
         void ShowUpdateProgress(UpdateManager manager, UpdateInfo update)
         {
             Exception? updateError = null;
-            using var progressDialog = new Form
-            {
-                Text = "Installing Update",
-                BackColor = BackColor,
-                ForeColor = ForeColor,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(420, 100),
-                MaximizeBox = false,
-                MinimizeBox = false,
-                ControlBox = false,
-                ShowInTaskbar = false,
-                Icon = Icon
-            };
-            var progressLayout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                Padding = new Padding(16),
-                RowCount = 2,
-                ColumnCount = 1
-            };
-            progressLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            progressLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var progressLabel = new Label
-            {
-                Text = $"Downloading version {update.TargetFullRelease.Version}...",
-                AutoEllipsis = true,
-                Dock = DockStyle.Fill,
-                Margin = new Padding(0, 0, 0, 8)
-            };
-            var progressBar = new ProgressBar
-            {
-                Dock = DockStyle.Fill,
-                Minimum = 0,
-                Maximum = 100,
-                AccessibleName = "Update installation progress"
-            };
-            progressLayout.Controls.Add(progressLabel, 0, 0);
-            progressLayout.Controls.Add(progressBar, 0, 1);
-            progressDialog.Controls.Add(progressLayout);
+            using var progressDialog = new StartupSplashForm(
+                $"Downloading version {update.TargetFullRelease.Version}...");
             progressDialog.Shown += async (_, _) =>
             {
                 try
                 {
-                    IProgress<int> progress = new Progress<int>(percentage =>
-                        progressBar.Value = Math.Clamp(percentage, progressBar.Minimum, progressBar.Maximum));
+                    IProgress<int> progress = new Progress<int>(progressDialog.SetDownloadProgress);
                     await manager.DownloadUpdatesAsync(update, progress.Report);
-                    progressLabel.Text = "Installing update and restarting...";
-                    progressBar.Style = ProgressBarStyle.Marquee;
+                    progressDialog.SetInstallingStatus("Installing update and restarting...");
+                    progressDialog.Refresh();
                     manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
                     progressDialog.Close();
                 }
@@ -5670,15 +5631,17 @@ public partial class Form1 : Form
         private static readonly int DarkCheckerArgb = Color.FromArgb(145, 145, 145).ToArgb();
         private static readonly int LightCheckerArgb = Color.FromArgb(190, 190, 190).ToArgb();
         protected readonly PixelProject Project;
-        private Bitmap? checkerSurface;
-        private int[] checkerPixels = [];
-        private RectangleF checkerBounds;
-        private Color checkerBackground;
-        private bool hasCheckerSurface;
+        private readonly Bitmap checkerTile = new(2, 2, PixelFormat.Format32bppArgb);
+        private readonly TextureBrush checkerBrush;
 
         public CanvasPreview(PixelProject project)
         {
             Project = project;
+            checkerTile.SetPixel(0, 0, Color.FromArgb(DarkCheckerArgb));
+            checkerTile.SetPixel(1, 0, Color.FromArgb(LightCheckerArgb));
+            checkerTile.SetPixel(0, 1, Color.FromArgb(LightCheckerArgb));
+            checkerTile.SetPixel(1, 1, Color.FromArgb(DarkCheckerArgb));
+            checkerBrush = new TextureBrush(checkerTile, WrapMode.Tile);
             DoubleBuffered = true;
             ResizeRedraw = true;
             Padding = new Padding(20);
@@ -5723,52 +5686,9 @@ public partial class Form1 : Form
         private void DrawCheckerboard(Graphics graphics, RectangleF bounds, float scale)
         {
             if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || scale <= 0) return;
-            if (checkerSurface is null || checkerSurface.Width != ClientSize.Width ||
-                checkerSurface.Height != ClientSize.Height)
-            {
-                checkerSurface?.Dispose();
-                checkerSurface = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
-                checkerPixels = new int[ClientSize.Width * ClientSize.Height];
-                hasCheckerSurface = false;
-            }
-
-            if (!hasCheckerSurface || checkerBounds != bounds || checkerBackground != BackColor)
-            {
-                int background = BackColor.ToArgb();
-                for (int y = 0; y < ClientSize.Height; y++)
-                {
-                    float documentY = (y + 0.5f - bounds.Top) / scale;
-                    int pixelY = (int)Math.Floor(documentY);
-                    for (int x = 0; x < ClientSize.Width; x++)
-                    {
-                        float documentX = (x + 0.5f - bounds.Left) / scale;
-                        int pixelX = (int)Math.Floor(documentX);
-                        int index = y * ClientSize.Width + x;
-                        checkerPixels[index] = pixelX >= 0 && pixelX < Project.Width &&
-                            pixelY >= 0 && pixelY < Project.Height
-                            ? ((pixelX + pixelY) & 1) == 0 ? DarkCheckerArgb : LightCheckerArgb
-                            : background;
-                    }
-                }
-
-                BitmapData data = checkerSurface.LockBits(
-                    new Rectangle(0, 0, ClientSize.Width, ClientSize.Height),
-                    ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-                try
-                {
-                    for (int y = 0; y < ClientSize.Height; y++)
-                        Marshal.Copy(checkerPixels, y * ClientSize.Width,
-                            IntPtr.Add(data.Scan0, y * data.Stride), ClientSize.Width);
-                }
-                finally
-                {
-                    checkerSurface.UnlockBits(data);
-                }
-                checkerBounds = bounds;
-                checkerBackground = BackColor;
-                hasCheckerSurface = true;
-            }
-            graphics.DrawImageUnscaled(checkerSurface, Point.Empty);
+            using var transform = new Matrix(scale, 0, 0, scale, bounds.Left, bounds.Top);
+            checkerBrush.Transform = transform;
+            graphics.FillRectangle(checkerBrush, bounds);
         }
 
         protected override void Dispose(bool disposing)
@@ -5776,7 +5696,8 @@ public partial class Form1 : Form
             if (disposing)
             {
                 Project.Changed -= ProjectChanged;
-                checkerSurface?.Dispose();
+                checkerBrush.Dispose();
+                checkerTile.Dispose();
             }
             base.Dispose(disposing);
         }

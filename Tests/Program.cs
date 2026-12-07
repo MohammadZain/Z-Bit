@@ -115,6 +115,28 @@ static void CheckApplicationIcon()
 
 CheckApplicationIcon();
 
+using (var startupSplash = new StartupSplashForm())
+using (var updateSplash = new StartupSplashForm("Downloading version 1.0.4..."))
+{
+    startupSplash.Show();
+    updateSplash.Show();
+    Application.DoEvents();
+    Control[] startupSplashControls = ControlsWithin(startupSplash).ToArray();
+    Control[] updateSplashControls = ControlsWithin(updateSplash).ToArray();
+    bool hasStartupTip = startupSplashControls.Any(control => control.AccessibleName == "Startup tip");
+    bool hidesProgressOnStartup = !startupSplashControls
+        .Single(control => control.AccessibleName == "Update installation progress").Visible;
+    bool showsProgressForUpdates = updateSplashControls
+        .Single(control => control.AccessibleName == "Update installation progress").Visible;
+    Check(startupSplash.BackgroundImage is not null &&
+        hasStartupTip && hidesProgressOnStartup &&
+        updateSplash.BackgroundImage is not null &&
+        showsProgressForUpdates,
+        "The startup banner, tip, or themed update progress indicator is missing.");
+    startupSplash.Close();
+    updateSplash.Close();
+}
+
 using (var emptyProject = new PixelProject("Empty", 2, 2))
 {
     Check(!emptyProject.IsDirty && !emptyProject.HasEdits,
@@ -1007,6 +1029,65 @@ try
         new PaletteStore(Path.Combine(formStateDirectory, "palette.json")),
         new WorkspacePreferencesStore(Path.Combine(formStateDirectory, "workspace.json")),
         new KeyboardShortcutStore(Path.Combine(formStateDirectory, "keyboard-shortcuts.json")));
+    using (Form1 freshInstallForm = CreateTestForm())
+    {
+        var freshInstallFlags = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic;
+        var openProjects = (List<PixelProject>)typeof(Form1).GetField("projects", freshInstallFlags)!
+            .GetValue(freshInstallForm)!;
+        var recentProjects = (List<PixelProject>)typeof(Form1).GetField("recentProjects", freshInstallFlags)!
+            .GetValue(freshInstallForm)!;
+        var savedRecentProjects = (List<RecentProjectEntry>)typeof(Form1)
+            .GetField("savedRecentProjects", freshInstallFlags)!.GetValue(freshInstallForm)!;
+        Check(openProjects.Count == 0 && recentProjects.Count == 0 && savedRecentProjects.Count == 0 &&
+            !ControlsWithin(freshInstallForm).Any(control => control.GetType().Name == "EditorCanvas"),
+            "A fresh install opened or displayed a project before the user created or opened one.");
+    }
+    using (var panProject = new PixelProject("Pan checkerboard", 2, 2))
+    using (Form1 panForm = CreateTestForm())
+    {
+        panForm.StartPosition = FormStartPosition.Manual;
+        panForm.Bounds = new Rectangle(100, 100, 900, 600);
+        panForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(panForm, [panProject]);
+        Application.DoEvents();
+
+        var panCanvasType = typeof(Form1).GetNestedType("EditorCanvas",
+            System.Reflection.BindingFlags.NonPublic)!;
+        Control panCanvas = ControlsWithin(panForm).Single(control => control.GetType() == panCanvasType);
+        var panFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        RectangleF boundsBeforePan = (RectangleF)panCanvasType.GetProperty("ViewBounds", panFlags)!
+            .GetValue(panCanvas)!;
+        float scaleBeforePan = boundsBeforePan.Width / panProject.Width;
+        Point sampleBeforePan = new(
+            (int)Math.Floor(boundsBeforePan.Left + scaleBeforePan / 2),
+            (int)Math.Floor(boundsBeforePan.Top + scaleBeforePan / 2));
+        using var beforePan = new Bitmap(panCanvas.ClientSize.Width, panCanvas.ClientSize.Height);
+        panCanvas.DrawToBitmap(beforePan, panCanvas.ClientRectangle);
+        int checkerColor = beforePan.GetPixel(sampleBeforePan.X, sampleBeforePan.Y).ToArgb();
+
+        Point panStart = new(panCanvas.ClientSize.Width / 2, panCanvas.ClientSize.Height / 2);
+        const int panDeltaX = 9;
+        const int panDeltaY = 7;
+        Point panEnd = new(panStart.X + panDeltaX, panStart.Y + panDeltaY);
+        panCanvasType.GetMethod("OnMouseDown", panFlags)!.Invoke(panCanvas,
+            [new MouseEventArgs(MouseButtons.Middle, 1, panStart.X, panStart.Y, 0)]);
+        panCanvasType.GetMethod("OnMouseMove", panFlags)!.Invoke(panCanvas,
+            [new MouseEventArgs(MouseButtons.Middle, 0, panEnd.X, panEnd.Y, 0)]);
+        panCanvasType.GetMethod("OnMouseUp", panFlags)!.Invoke(panCanvas,
+            [new MouseEventArgs(MouseButtons.Middle, 1, panEnd.X, panEnd.Y, 0)]);
+        Application.DoEvents();
+
+        Point sampleAfterPan = new(sampleBeforePan.X + panDeltaX, sampleBeforePan.Y + panDeltaY);
+        using var afterPan = new Bitmap(panCanvas.ClientSize.Width, panCanvas.ClientSize.Height);
+        panCanvas.DrawToBitmap(afterPan, panCanvas.ClientRectangle);
+        Check((checkerColor == Color.FromArgb(145, 145, 145).ToArgb() ||
+                checkerColor == Color.FromArgb(190, 190, 190).ToArgb()) &&
+            afterPan.GetPixel(sampleAfterPan.X, sampleAfterPan.Y).ToArgb() == checkerColor,
+            "Panning changed the checkerboard color at a fixed canvas pixel.");
+    }
     string savedRecentsDirectory = Path.Combine(formStateDirectory, "saved-recents");
     Directory.CreateDirectory(savedRecentsDirectory);
     string savedProjectPath = Path.Combine(savedRecentsDirectory, "Saved Project.zbit");
