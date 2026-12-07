@@ -3041,6 +3041,9 @@ try
         Check(playbackButton.Enabled && copyFrameButton.Enabled && pasteFrameButton.Enabled &&
             renameFrameButton.Enabled && frameStrip.Controls.OfType<Button>().All(button => button.Enabled),
             "Pausing playback did not restore the animation panel buttons.");
+        Button firstFrameCard = frameStrip.Controls.OfType<Button>().Single(button =>
+            ReferenceEquals(button.Tag, durationProject.Frames[0]));
+        firstFrameCard.PerformClick();
         frameDuration.Value = 175;
         Check(durationProject.Frames[0].DurationMilliseconds == 175 &&
             secondFrame.DurationMilliseconds == 100,
@@ -3056,8 +3059,6 @@ try
             secondFrame.DurationMilliseconds == 250,
             "Setting the second frame duration changed the first frame's duration.");
 
-        Button firstFrameCard = frameStrip.Controls.OfType<Button>().Single(button =>
-            ReferenceEquals(button.Tag, durationProject.Frames[0]));
         firstFrameCard.PerformClick();
         Check(frameDuration.Value == 175 &&
             frameStrip.Controls.OfType<Button>().Single(button =>

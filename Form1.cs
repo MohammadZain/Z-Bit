@@ -385,8 +385,8 @@ public partial class Form1 : Form
             updateButton.Text = "Checking for updates...";
             try
             {
-                var manager = new UpdateManager(new GithubSource(
-                    "https://github.com/MohammadZain/Zainypix", null, prerelease: false));
+                var manager = new UpdateManager(new SimpleWebSource(
+                    "https://github.com/MohammadZain/Zainypix/releases/latest/download"));
                 if (!manager.IsInstalled)
                 {
                     if (!automatic)
