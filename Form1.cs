@@ -41,6 +41,8 @@ public partial class Form1 : Form
     private bool paletteStoreAvailable = true;
     private bool workspacePreferencesAvailable = true;
     private bool suppressBareAltMenuActivation;
+    private bool startupUpdateCheckStarted;
+    private Func<bool, Task>? updateCheckAction;
     private EditorCanvas? activeCanvas;
     private WorkspaceDockManager? activeDockManager;
     private int nextProjectNumber = 1;
@@ -124,7 +126,7 @@ public partial class Form1 : Form
             }
         };
         FormClosing += ConfirmClose;
-        Shown += (_, _) =>
+        Shown += async (_, _) =>
         {
             try
             {
@@ -138,6 +140,11 @@ public partial class Form1 : Form
                     "Project Recovery", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             autosaveTimer.Start();
+            if (!startupUpdateCheckStarted && updateCheckAction is not null)
+            {
+                startupUpdateCheckStarted = true;
+                await updateCheckAction(true);
+            }
         };
         autosaveTimer.Tick += (_, _) => AutosaveProjects();
         Disposed += (_, _) => autosaveTimer.Dispose();
@@ -366,30 +373,37 @@ public partial class Form1 : Form
         sidebarLayout.Controls.Add(navigation, 0, 1);
         var updateButton = SidebarButton("Check for Updates", null);
         updateButton.Margin = Padding.Empty;
-        updateButton.Click += async (_, _) => await CheckForUpdatesAsync();
+        updateButton.Click += async (_, _) => await CheckForUpdatesAsync(automatic: false);
         sidebarLayout.Controls.Add(updateButton, 0, 2);
 
-        async Task CheckForUpdatesAsync()
+        updateCheckAction = CheckForUpdatesAsync;
+
+        async Task CheckForUpdatesAsync(bool automatic)
         {
             updateButton.Enabled = false;
             string originalText = updateButton.Text;
+            updateButton.Text = "Checking for updates...";
             try
             {
                 var manager = new UpdateManager(new GithubSource(
                     "https://github.com/MohammadZain/Z-Bit", null, prerelease: false));
                 if (!manager.IsInstalled)
                 {
-                    MessageBox.Show(this,
-                        "Update checks are available after installing Z-Bit with its Velopack installer.",
-                        "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!automatic)
+                        MessageBox.Show(this,
+                            "Update checks are available after installing Z-Bit with its Velopack installer.",
+                            "Check for Updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
                 UpdateInfo? update = await manager.CheckForUpdatesAsync();
+                if (IsDisposed || Disposing)
+                    return;
                 if (update is null)
                 {
-                    MessageBox.Show(this, "You are using the latest version.", "Check for Updates",
-                        MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    if (!automatic)
+                        MessageBox.Show(this, "You are using the latest version.", "Check for Updates",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
@@ -400,23 +414,93 @@ public partial class Form1 : Form
                     return;
                 }
 
-                updateButton.Text = "Downloading update...";
-                IProgress<int> progress = new Progress<int>(percentage =>
-                    updateButton.Text = $"Downloading update: {percentage}%");
-                await manager.DownloadUpdatesAsync(update, progress.Report);
-                manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
+                ShowUpdateProgress(manager, update);
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException or
+                UnauthorizedAccessException or System.ComponentModel.Win32Exception or JsonException or
                 NotInstalledException or AcquireLockFailedException or ChecksumFailedException)
             {
-                MessageBox.Show(this, $"Could not check or install updates:\n{exception.Message}",
-                    "Update Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (!IsDisposed && !Disposing)
+                    MessageBox.Show(this, $"Could not check for updates:\n{exception.Message}",
+                        "Update Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
-                updateButton.Text = originalText;
-                updateButton.Enabled = true;
+                if (!updateButton.IsDisposed)
+                {
+                    updateButton.Text = originalText;
+                    updateButton.Enabled = true;
+                }
             }
+        }
+
+        void ShowUpdateProgress(UpdateManager manager, UpdateInfo update)
+        {
+            Exception? updateError = null;
+            using var progressDialog = new Form
+            {
+                Text = "Installing Update",
+                BackColor = BackColor,
+                ForeColor = ForeColor,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(420, 100),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ControlBox = false,
+                ShowInTaskbar = false,
+                Icon = Icon
+            };
+            var progressLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(16),
+                RowCount = 2,
+                ColumnCount = 1
+            };
+            progressLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            progressLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var progressLabel = new Label
+            {
+                Text = $"Downloading version {update.TargetFullRelease.Version}...",
+                AutoEllipsis = true,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            var progressBar = new ProgressBar
+            {
+                Dock = DockStyle.Fill,
+                Minimum = 0,
+                Maximum = 100,
+                AccessibleName = "Update installation progress"
+            };
+            progressLayout.Controls.Add(progressLabel, 0, 0);
+            progressLayout.Controls.Add(progressBar, 0, 1);
+            progressDialog.Controls.Add(progressLayout);
+            progressDialog.Shown += async (_, _) =>
+            {
+                try
+                {
+                    IProgress<int> progress = new Progress<int>(percentage =>
+                        progressBar.Value = Math.Clamp(percentage, progressBar.Minimum, progressBar.Maximum));
+                    await manager.DownloadUpdatesAsync(update, progress.Report);
+                    progressLabel.Text = "Installing update and restarting...";
+                    progressBar.Style = ProgressBarStyle.Marquee;
+                    manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
+                    progressDialog.Close();
+                }
+                catch (Exception exception) when (exception is HttpRequestException or IOException or
+                    UnauthorizedAccessException or System.ComponentModel.Win32Exception or JsonException or
+                    NotInstalledException or AcquireLockFailedException or ChecksumFailedException)
+                {
+                    updateError = exception;
+                    progressDialog.Close();
+                }
+            };
+            progressDialog.ShowDialog(this);
+            if (updateError is not null && !IsDisposed && !Disposing)
+                MessageBox.Show(this, $"Could not install the update:\n{updateError.Message}",
+                    "Update Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         sidebar.Controls.Add(sidebarLayout);

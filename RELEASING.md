@@ -12,5 +12,6 @@ To publish a release:
 3. Push a matching tag, for example `v1.0.1`.
 4. Download `Zbit.PixelEditor-Setup.exe` from that GitHub Release to install the app.
 
-The **Check for Updates** action works for Velopack-installed copies. It checks stable
-GitHub Releases, asks before downloading, then applies the update and restarts Z-Bit.
+Velopack-installed copies check stable GitHub Releases when Z-Bit opens and through
+the **Check for Updates** action. When an update is found, Z-Bit asks before
+downloading, shows download/install progress, then applies the update and restarts.
