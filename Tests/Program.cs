@@ -128,7 +128,8 @@ using (var updateSplash = new StartupSplashForm("Downloading version 1.0.4..."))
         .Single(control => control.AccessibleName == "Update installation progress").Visible;
     bool showsProgressForUpdates = updateSplashControls
         .Single(control => control.AccessibleName == "Update installation progress").Visible;
-    Check(startupSplash.BackgroundImage is not null &&
+    Check(startupSplash.Icon is not null && updateSplash.Icon is not null &&
+        startupSplash.BackgroundImage is not null &&
         hasStartupTip && hidesProgressOnStartup &&
         updateSplash.BackgroundImage is not null &&
         showsProgressForUpdates,

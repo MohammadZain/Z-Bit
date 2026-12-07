@@ -13,6 +13,7 @@ internal sealed class StartupSplashForm : Form
     ];
 
     private readonly Bitmap bannerImage;
+    private readonly Icon applicationIcon;
     private readonly Font statusFont = new("Segoe UI", 10, FontStyle.Bold);
     private readonly Font tipFont = new("Segoe UI", 8.5f);
     private readonly System.Windows.Forms.Timer startupTimer = new() { Interval = 2600 };
@@ -41,8 +42,15 @@ internal sealed class StartupSplashForm : Form
             ?? throw new InvalidOperationException("The ZainyPix startup banner resource could not be loaded.");
         using Image sourceImage = Image.FromStream(imageStream);
         bannerImage = new Bitmap(sourceImage);
+        using Stream iconStream = typeof(StartupSplashForm).Assembly.GetManifestResourceStream(
+            "Zainypix.Assets.Zainypix.ico")
+            ?? throw new InvalidOperationException("The ZainyPix application icon resource could not be loaded.");
+        using var sourceIcon = new Icon(iconStream);
+        applicationIcon = (Icon)sourceIcon.Clone();
 
         Text = isStartupSplash ? "ZainyPix" : "Installing Update";
+        Icon = applicationIcon;
+        ShowIcon = true;
         BackColor = Color.FromArgb(7, 5, 39);
         BackgroundImage = bannerImage;
         BackgroundImageLayout = ImageLayout.Zoom;
@@ -153,6 +161,7 @@ internal sealed class StartupSplashForm : Form
             statusFont.Dispose();
             tipFont.Dispose();
             bannerImage.Dispose();
+            applicationIcon.Dispose();
         }
     }
 
