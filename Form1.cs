@@ -16,6 +16,8 @@ public partial class Form1 : Form
 {
     private static readonly Color PanelColor = Color.FromArgb(45, 45, 61);
     private static readonly Color ButtonColor = Color.FromArgb(39, 39, 53);
+    private static readonly string[] BuiltInPaletteNames =
+        ["Default", "PICO-8", "DawnBringer 16", "Sweetie 16", "Game Boy"];
     private static readonly Font ToolbarIconFont = new("Segoe UI Symbol", 12, FontStyle.Regular);
     private ToolTip toolTip = null!;
     private readonly Dictionary<Button, DisabledButtonIconState> disabledButtonIcons = [];
@@ -94,8 +96,8 @@ public partial class Form1 : Form
         this.recentStore = recentStore;
         this.recoveryStore = recoveryStore;
         this.paletteStore = paletteStore;
-        activePalette = new UserPalette("Default", CreateDefaultPalette());
-        palettes.Add(activePalette);
+        palettes.AddRange(CreateBuiltInPalettes());
+        activePalette = palettes[0];
         workspacePreferencesStore = preferencesStore ?? new WorkspacePreferencesStore(Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Zbit", "workspace.json"));
         keyboardShortcutStore = shortcutsStore ?? new KeyboardShortcutStore(Path.Combine(
@@ -203,12 +205,18 @@ public partial class Form1 : Form
             PaletteState? storedPalettes = paletteStore.Load();
             if (storedPalettes is not null)
             {
+                List<UserPalette> loadedPalettes = CreateBuiltInPalettes();
+                foreach (UserPalette storedPalette in storedPalettes.Palettes)
+                {
+                    int builtInIndex = loadedPalettes.FindIndex(palette =>
+                        string.Equals(palette.Name, storedPalette.Name, StringComparison.OrdinalIgnoreCase));
+                    if (builtInIndex >= 0)
+                        loadedPalettes[builtInIndex] = storedPalette;
+                    else
+                        loadedPalettes.Add(storedPalette);
+                }
                 palettes.Clear();
-                UserPalette? defaultPalette = storedPalettes.Palettes.FirstOrDefault(palette =>
-                    string.Equals(palette.Name, "Default", StringComparison.OrdinalIgnoreCase));
-                palettes.Add(defaultPalette ?? new UserPalette("Default", CreateDefaultPalette()));
-                palettes.AddRange(storedPalettes.Palettes.Where(palette =>
-                    !string.Equals(palette.Name, "Default", StringComparison.OrdinalIgnoreCase)));
+                palettes.AddRange(loadedPalettes);
                 activePalette = palettes.Single(palette =>
                     string.Equals(palette.Name, storedPalettes.ActivePaletteName, StringComparison.OrdinalIgnoreCase));
             }
@@ -1708,13 +1716,54 @@ public partial class Form1 : Form
             Padding = new Padding(10),
             AccessibleName = "Preview panel"
         };
-        previewPanel.Controls.Add(new CanvasPreview(project)
+        var previewZoomControls = new FlowLayoutPanel
+        {
+            Size = new Size(155, 28),
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = Padding.Empty
+        };
+        var previewZoomOut = CreateButton("-");
+        previewZoomOut.Size = new Size(29, 26);
+        previewZoomOut.Margin = new Padding(1);
+        previewZoomOut.AccessibleName = "Zoom out preview";
+        var previewZoomIn = CreateButton("+");
+        previewZoomIn.Size = new Size(29, 26);
+        previewZoomIn.Margin = new Padding(1);
+        previewZoomIn.AccessibleName = "Zoom in preview";
+        var previewZoomLabel = new Label
+        {
+            Size = new Size(46, 26),
+            Text = "100%",
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(1),
+            AccessibleName = "Preview zoom percentage"
+        };
+        var previewFit = CreateButton("Fit");
+        previewFit.Size = new Size(40, 26);
+        previewFit.Margin = new Padding(1);
+        previewFit.AccessibleName = "Fit preview";
+        previewZoomControls.Controls.Add(previewZoomOut);
+        previewZoomControls.Controls.Add(previewZoomIn);
+        previewZoomControls.Controls.Add(previewZoomLabel);
+        previewZoomControls.Controls.Add(previewFit);
+        toolTip.SetToolTip(previewZoomOut, "Zoom out of the preview");
+        toolTip.SetToolTip(previewZoomIn, "Zoom into the preview");
+        toolTip.SetToolTip(previewFit, "Fit the artwork to the preview");
+        previewPanel.Controls.Add(previewZoomControls);
+        var artworkPreview = new ZoomableCanvasPreview(project)
         {
             Size = new Size(155, 110),
             Padding = new Padding(6),
             BackColor = BackColor,
             AccessibleName = "Artwork preview"
-        });
+        };
+        previewPanel.Controls.Add(artworkPreview);
+        void UpdatePreviewZoomLabel() => previewZoomLabel.Text = $"{artworkPreview.ZoomFactor * 100:0}%";
+        previewZoomOut.Click += (_, _) => artworkPreview.ZoomBy(1 / 1.25f);
+        previewZoomIn.Click += (_, _) => artworkPreview.ZoomBy(1.25f);
+        previewFit.Click += (_, _) => artworkPreview.FitToPreview();
+        artworkPreview.ZoomChanged += (_, _) => UpdatePreviewZoomLabel();
         var layersPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -3223,7 +3272,7 @@ public partial class Form1 : Form
                     palettes.Count < PaletteStore.MaximumPalettes;
                 deletePaletteButton.Enabled = paletteStoreAvailable &&
                     palettes.Count > 1 &&
-                    !string.Equals(activePalette.Name, "Default", StringComparison.OrdinalIgnoreCase);
+                    !IsBuiltInPalette(activePalette);
                 paletteSelector.Enabled = paletteStoreAvailable;
             }
             finally { updatingPaletteSelector = false; }
@@ -3355,7 +3404,7 @@ public partial class Form1 : Form
         void DeletePalette()
         {
             if (!paletteStoreAvailable || palettes.Count <= 1 ||
-                string.Equals(activePalette.Name, "Default", StringComparison.OrdinalIgnoreCase))
+                IsBuiltInPalette(activePalette))
                 return;
             if (MessageBox.Show(this, $"Delete the \"{activePalette.Name}\" palette and its swatches?",
                 "Delete Palette", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
@@ -3496,6 +3545,7 @@ public partial class Form1 : Form
                 RefreshPaletteSelector();
                 return;
             }
+            RefreshPaletteSelector();
             RefreshPaletteSwatches();
         };
         createPaletteButton.Click += (_, _) => CreatePalette();
@@ -5476,13 +5526,51 @@ public partial class Form1 : Form
         }
     }
 
-    private static List<Color> CreateDefaultPalette() =>
+    private static List<UserPalette> CreateBuiltInPalettes() =>
     [
-        Color.Black, Color.White, Color.Gray, Color.LightGray,
-        Color.Maroon, Color.Red, Color.Orange, Color.Yellow,
-        Color.DarkGreen, Color.Green, Color.Lime, Color.Cyan,
-        Color.Navy, Color.Blue, Color.Purple, Color.Magenta
+        new UserPalette("Default",
+        [
+            Color.Black, Color.White, Color.Gray, Color.LightGray,
+            Color.Maroon, Color.Red, Color.Orange, Color.Yellow,
+            Color.DarkGreen, Color.Green, Color.Lime, Color.Cyan,
+            Color.Navy, Color.Blue, Color.Purple, Color.Magenta
+        ]),
+        new UserPalette("PICO-8",
+        [
+            Color.FromArgb(0, 0, 0), Color.FromArgb(29, 43, 83), Color.FromArgb(126, 37, 83),
+            Color.FromArgb(0, 135, 81), Color.FromArgb(171, 82, 54), Color.FromArgb(95, 87, 79),
+            Color.FromArgb(194, 195, 199), Color.FromArgb(255, 241, 232), Color.FromArgb(255, 0, 77),
+            Color.FromArgb(255, 163, 0), Color.FromArgb(255, 236, 39), Color.FromArgb(0, 228, 54),
+            Color.FromArgb(41, 173, 255), Color.FromArgb(131, 118, 156), Color.FromArgb(255, 119, 168),
+            Color.FromArgb(255, 204, 170)
+        ]),
+        new UserPalette("DawnBringer 16",
+        [
+            Color.FromArgb(20, 12, 28), Color.FromArgb(68, 36, 52), Color.FromArgb(48, 52, 109),
+            Color.FromArgb(78, 74, 78), Color.FromArgb(133, 76, 48), Color.FromArgb(52, 104, 86),
+            Color.FromArgb(208, 70, 72), Color.FromArgb(117, 113, 97), Color.FromArgb(89, 125, 206),
+            Color.FromArgb(210, 125, 44), Color.FromArgb(133, 149, 161), Color.FromArgb(109, 170, 44),
+            Color.FromArgb(210, 170, 153), Color.FromArgb(109, 194, 202), Color.FromArgb(218, 212, 94),
+            Color.FromArgb(222, 238, 214)
+        ]),
+        new UserPalette("Sweetie 16",
+        [
+            Color.FromArgb(26, 28, 44), Color.FromArgb(93, 39, 93), Color.FromArgb(177, 62, 83),
+            Color.FromArgb(239, 125, 87), Color.FromArgb(255, 205, 117), Color.FromArgb(167, 240, 112),
+            Color.FromArgb(56, 183, 100), Color.FromArgb(37, 113, 121), Color.FromArgb(41, 54, 111),
+            Color.FromArgb(59, 93, 201), Color.FromArgb(65, 166, 246), Color.FromArgb(115, 239, 247),
+            Color.FromArgb(244, 244, 244), Color.FromArgb(148, 176, 194), Color.FromArgb(86, 108, 134),
+            Color.FromArgb(51, 60, 87)
+        ]),
+        new UserPalette("Game Boy",
+        [
+            Color.FromArgb(15, 56, 15), Color.FromArgb(48, 98, 48),
+            Color.FromArgb(139, 172, 15), Color.FromArgb(155, 188, 15)
+        ])
     ];
+
+    private static bool IsBuiltInPalette(UserPalette palette) =>
+        BuiltInPaletteNames.Contains(palette.Name, StringComparer.OrdinalIgnoreCase);
 
     private static string SafeFileName(PixelProject project) => new(project.Name.Select(character =>
         Path.GetInvalidFileNameChars().Contains(character) ? '_' : character).ToArray());
@@ -5703,6 +5791,119 @@ public partial class Form1 : Form
         }
 
         private void ProjectChanged(object? sender, EventArgs e) => Invalidate();
+    }
+
+    private sealed class ZoomableCanvasPreview : CanvasPreview
+    {
+        private float zoomFactor = 1;
+        private PointF offset;
+        private Point panStart;
+        private PointF panOffset;
+        private bool panning;
+
+        internal ZoomableCanvasPreview(PixelProject project) : base(project)
+        {
+            TabStop = true;
+            AccessibleDescription = "Use the mouse wheel to zoom and drag to pan.";
+        }
+
+        internal float ZoomFactor => zoomFactor;
+        internal event EventHandler? ZoomChanged;
+
+        protected override RectangleF CanvasBounds()
+        {
+            RectangleF fitBounds = base.CanvasBounds();
+            float width = fitBounds.Width * zoomFactor;
+            float height = fitBounds.Height * zoomFactor;
+            return new RectangleF((ClientSize.Width - width) / 2 + offset.X,
+                (ClientSize.Height - height) / 2 + offset.Y, width, height);
+        }
+
+        internal void ZoomBy(float factor, Point? anchor = null)
+        {
+            RectangleF currentBounds = CanvasBounds();
+            RectangleF fitBounds = base.CanvasBounds();
+            if (currentBounds.Width <= 0 || currentBounds.Height <= 0 ||
+                fitBounds.Width <= 0 || fitBounds.Height <= 0)
+                return;
+
+            float newZoom = Math.Clamp(zoomFactor * factor, 0.25f, 16f);
+            if (newZoom == zoomFactor)
+                return;
+            float ratio = newZoom / zoomFactor;
+            PointF zoomAnchor = anchor is Point point
+                ? point
+                : new PointF(ClientSize.Width / 2f, ClientSize.Height / 2f);
+            float newWidth = fitBounds.Width * newZoom;
+            float newHeight = fitBounds.Height * newZoom;
+            float left = zoomAnchor.X - (zoomAnchor.X - currentBounds.Left) * ratio;
+            float top = zoomAnchor.Y - (zoomAnchor.Y - currentBounds.Top) * ratio;
+            offset = new PointF(left - (ClientSize.Width - newWidth) / 2,
+                top - (ClientSize.Height - newHeight) / 2);
+            zoomFactor = newZoom;
+            Invalidate();
+            ZoomChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        internal void FitToPreview()
+        {
+            if (zoomFactor == 1 && offset.IsEmpty)
+                return;
+            zoomFactor = 1;
+            offset = PointF.Empty;
+            Invalidate();
+            ZoomChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (e.Delta != 0)
+                ZoomBy((float)Math.Pow(1.25, e.Delta / 120.0), e.Location);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left)
+                return;
+            Focus();
+            panning = true;
+            panStart = e.Location;
+            panOffset = offset;
+            Cursor = Cursors.Hand;
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!panning)
+                return;
+            offset = new PointF(panOffset.X + e.X - panStart.X,
+                panOffset.Y + e.Y - panStart.Y);
+            Invalidate();
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left)
+                return;
+            panning = false;
+            Capture = false;
+            Cursor = Cursors.Default;
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture)
+            {
+                panning = false;
+                Cursor = Cursors.Default;
+            }
+        }
     }
 
     private sealed class EditorCanvas : CanvasPreview

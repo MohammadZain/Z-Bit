@@ -9,10 +9,10 @@ internal sealed record PaletteState(List<UserPalette> Palettes, string ActivePal
 internal sealed class PaletteStore(string path)
 {
     internal const int MaximumColors = 32;
-    internal const int MaximumPalettes = 32;
+    internal const int MaximumPalettes = 64;
     internal const int MaximumNameLength = 40;
     private const int CurrentVersion = 2;
-    private const long MaximumFileLength = 32768;
+    private const long MaximumFileLength = 65536;
 
     public PaletteState? Load()
     {

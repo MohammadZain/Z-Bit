@@ -2204,10 +2204,18 @@ try
 
         var paletteSelector = (ComboBox)ControlsWithin(paletteForm).Single(control =>
             control.AccessibleName == "Select color palette");
-        Check(paletteSelector.Items.Count == 3 && Equals(paletteSelector.Items[0], "Default") &&
+        Check(paletteSelector.Items.Cast<string>().SequenceEqual(
+                ["Default", "PICO-8", "DawnBringer 16", "Sweetie 16", "Game Boy", "Warm", "Cool"]) &&
             ControlsWithin(paletteForm).Any(control =>
                 control.AccessibleName == $"Palette color {ColorHex.Format(Color.Red)}"),
-            "The built-in Default palette was not first or the active palette did not show its own swatches.");
+            "The built-in palettes were not available before saved palettes or the active palette did not show its own swatches.");
+        paletteSelector.SelectedItem = "PICO-8";
+        Application.DoEvents();
+        Check(ControlsWithin(paletteForm).Any(control =>
+                control.AccessibleName == "Palette color #1D2B53") &&
+            !((Button)ControlsWithin(paletteForm).Single(control =>
+                control.AccessibleName == "Delete palette")).Enabled,
+            "The built-in PICO-8 palette did not load its swatches or was available for deletion.");
         paletteSelector.SelectedItem = "Cool";
         Application.DoEvents();
         Check(ControlsWithin(paletteForm).Any(control =>
@@ -2521,10 +2529,32 @@ try
             "The Layers panel is not docked immediately left of the Preview panel.");
         Control layerRows = controls.Single(control => control.AccessibleName == "Layers, top to bottom");
         var layerRowsViewport = (Panel)controls.Single(control => control.AccessibleName == "Layer rows viewport");
-        Check(previewPanel.Controls.Count == 1 && layersContent.Controls.Contains(layerRowsViewport) &&
+        Check(previewPanel.Controls.Count == 2 && layersContent.Controls.Contains(layerRowsViewport) &&
             !previewPanel.HorizontalScroll.Visible && !layersContent.HorizontalScroll.Visible &&
             !layerRowsViewport.HorizontalScroll.Visible,
-            "The Preview and Layers panels were not split or became horizontally scrollable.");
+            "The Preview zoom controls and Layers panel were not laid out without horizontal scrolling.");
+        Control artworkPreview = controls.Single(control => control.AccessibleName == "Artwork preview");
+        var previewFlags = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic;
+        var previewBoundsMethod = artworkPreview.GetType().GetMethod("CanvasBounds", previewFlags)!;
+        RectangleF PreviewBounds() => (RectangleF)previewBoundsMethod.Invoke(artworkPreview, null)!;
+        RectangleF fittedPreviewBounds = PreviewBounds();
+        ((Button)controls.Single(control => control.AccessibleName == "Zoom in preview")).PerformClick();
+        RectangleF enlargedPreviewBounds = PreviewBounds();
+        Check(enlargedPreviewBounds.Width > fittedPreviewBounds.Width &&
+            controls.Single(control => control.AccessibleName == "Preview zoom percentage").Text == "125%",
+            "The Preview zoom-in control did not enlarge the artwork or update its zoom percentage.");
+        ((Button)controls.Single(control => control.AccessibleName == "Zoom out preview")).PerformClick();
+        RectangleF reducedPreviewBounds = PreviewBounds();
+        Check(Math.Abs(reducedPreviewBounds.Width - fittedPreviewBounds.Width) < 0.1f &&
+            Math.Abs(reducedPreviewBounds.Height - fittedPreviewBounds.Height) < 0.1f,
+            "The Preview zoom-out control did not restore the previous zoom.");
+        ((Button)controls.Single(control => control.AccessibleName == "Zoom in preview")).PerformClick();
+        ((Button)controls.Single(control => control.AccessibleName == "Fit preview")).PerformClick();
+        RectangleF resetPreviewBounds = PreviewBounds();
+        Check(Math.Abs(resetPreviewBounds.Width - fittedPreviewBounds.Width) < 0.1f &&
+            controls.Single(control => control.AccessibleName == "Preview zoom percentage").Text == "100%",
+            "Fit Preview did not reset the zoom.");
         Check(layerRows.Width >= 180 && layerRows.Right <= layersContent.DisplayRectangle.Right,
             "The layer holding area is too narrow or extends beyond the Layers panel.");
         Control layersHeader = controls.OfType<Panel>().Single(panel =>

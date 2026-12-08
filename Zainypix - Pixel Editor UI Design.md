@@ -266,6 +266,7 @@ Include:
 - Panel options button.
 - A framed preview area.
 - Checkerboard transparency background.
+- Zoom in/out controls, mouse-wheel zoom, drag-to-pan, and fit-to-preview.
 
 The preview should show the current sprite without selection outlines, grid lines, guides, or editing overlays by default.
 

@@ -93,7 +93,7 @@ Include quick-access controls for:
 
 **Tools panel:** Pencil, eraser, eyedropper, fill bucket, line, rectangle, ellipse, selection, move, pan/hand, and optional text tool.
 
-**Palette panel:** Saved palettes, editable swatches, add/remove swatch, and palette import/export where practical.
+**Palette panel:** Bundled Default, PICO-8, DawnBringer 16, Sweetie 16, and Game Boy palettes, plus editable saved palettes and add/remove swatch controls.
 
 **Color panel:** Foreground/background colors, color picker, hue selector, hexadecimal color input, and swap colors.
 
@@ -443,6 +443,7 @@ Export settings should allow integer scaling with nearest-neighbor filtering. Gr
 - Subdivision lines remain mathematically aligned with their parent tile.
 - Snap behavior is explicit and visible.
 - The Preview panel shows the artwork without editor overlays by default.
+- Preview zoom changes only the preview viewport; mouse-wheel zoom anchors to the pointer and dragging pans the view.
 - Onion skin is a visual aid only and never becomes part of a frame's artwork.
 - Saving a project preserves editable layers and frames; exporting creates separate output files.
 - Batch PNG export uses frame names as filenames and handles duplicate-name conflicts safely.
