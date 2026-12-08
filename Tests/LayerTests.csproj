@@ -17,6 +17,8 @@
     <Compile Include="..\RecoveryStore.cs" Link="RecoveryStore.cs" />
     <Compile Include="..\PaletteStore.cs" Link="PaletteStore.cs" />
     <Compile Include="..\ColorPickerControl.cs" Link="ColorPickerControl.cs" />
+    <Compile Include="..\LayerColorAdjustment.cs" Link="LayerColorAdjustment.cs" />
+    <Compile Include="..\LayerEffects.cs" Link="LayerEffects.cs" />
     <Compile Include="..\KeyboardShortcuts.cs" Link="KeyboardShortcuts.cs" />
     <Compile Include="..\KeyboardShortcutsDialog.cs" Link="KeyboardShortcutsDialog.cs" />
     <Compile Include="..\Form1.cs" Link="Form1.cs" />
@@ -50,6 +52,7 @@
     <EmbeddedResource Include="..\Assets\Toolbar\locked.png" LogicalName="Zainypix.Assets.Toolbar.locked.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\unlocked.png" LogicalName="Zainypix.Assets.Toolbar.unlocked.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\crop-extend.png" LogicalName="Zainypix.Assets.Toolbar.crop-extend.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\smudge.png" LogicalName="Zainypix.Assets.Toolbar.smudge.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\plus.png" LogicalName="Zainypix.Assets.Toolbar.plus.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\swap-colors.png" LogicalName="Zainypix.Assets.Toolbar.swap-colors.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\play.png" LogicalName="Zainypix.Assets.Toolbar.play.png" />
@@ -69,6 +72,7 @@
     <EmbeddedResource Include="..\Assets\Toolbar\merge-layer.png" LogicalName="Zainypix.Assets.Toolbar.merge-layer.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\align-horizontal.png" LogicalName="Zainypix.Assets.Toolbar.align-horizontal.png" />
     <EmbeddedResource Include="..\Assets\Toolbar\align-vertical.png" LogicalName="Zainypix.Assets.Toolbar.align-vertical.png" />
+    <EmbeddedResource Include="..\Assets\Toolbar\close.png" LogicalName="Zainypix.Assets.Toolbar.close.png" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Velopack" Version="1.2.161" />

@@ -21,6 +21,10 @@ internal sealed class ColorPickerControl : Control
 
     public event EventHandler? SelectedColorChanged;
 
+    internal double Hue => hue;
+    internal double Saturation => saturation;
+    internal double Brightness => value;
+
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Color SelectedColor
@@ -164,29 +168,21 @@ internal sealed class ColorPickerControl : Control
 
     private void UpdateHsv(Color color)
     {
-        double red = color.R / 255d;
-        double green = color.G / 255d;
-        double blue = color.B / 255d;
-        double maximum = Math.Max(red, Math.Max(green, blue));
-        double minimum = Math.Min(red, Math.Min(green, blue));
-        double delta = maximum - minimum;
-
-        if (delta > 0)
-        {
-            if (maximum == red)
-                hue = 60 * (((green - blue) / delta) % 6);
-            else if (maximum == green)
-                hue = 60 * ((blue - red) / delta + 2);
-            else
-                hue = 60 * ((red - green) / delta + 4);
-            if (hue < 0)
-                hue += 360;
-        }
-        saturation = maximum == 0 ? 0 : delta / maximum;
-        value = maximum;
+        (double nextHue, saturation, value) = ToHsv(color);
+        if (saturation > 0)
+            hue = nextHue;
     }
 
-    private static Color FromHsv(double hue, double saturation, double value, int alpha)
+    internal static Color AdjustHsv(Color color, int hueOffset, int saturationPercent, int brightnessPercent)
+    {
+        (double hue, double saturation, double brightness) = ToHsv(color);
+        hue = (hue + hueOffset + 360) % 360;
+        saturation = Math.Clamp(saturation * saturationPercent / 100d, 0, 1);
+        brightness = Math.Clamp(brightness * brightnessPercent / 100d, 0, 1);
+        return FromHsv(hue, saturation, brightness, color.A);
+    }
+
+    internal static Color FromHsv(double hue, double saturation, double value, int alpha)
     {
         double chroma = value * saturation;
         double section = hue / 60d;
@@ -205,6 +201,29 @@ internal sealed class ColorPickerControl : Control
             (int)Math.Round((red + offset) * 255),
             (int)Math.Round((green + offset) * 255),
             (int)Math.Round((blue + offset) * 255));
+    }
+
+    private static (double Hue, double Saturation, double Value) ToHsv(Color color)
+    {
+        double red = color.R / 255d;
+        double green = color.G / 255d;
+        double blue = color.B / 255d;
+        double maximum = Math.Max(red, Math.Max(green, blue));
+        double minimum = Math.Min(red, Math.Min(green, blue));
+        double delta = maximum - minimum;
+        double hue = 0;
+        if (delta > 0)
+        {
+            if (maximum == red)
+                hue = 60 * (((green - blue) / delta) % 6);
+            else if (maximum == green)
+                hue = 60 * ((blue - red) / delta + 2);
+            else
+                hue = 60 * ((red - green) / delta + 4);
+            if (hue < 0)
+                hue += 360;
+        }
+        return (hue, maximum == 0 ? 0 : delta / maximum, maximum);
     }
 }
 

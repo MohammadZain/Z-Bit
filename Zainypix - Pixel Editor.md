@@ -91,17 +91,22 @@ Include quick-access controls for:
 
 ### 3.3 Left sidebar
 
-**Tools panel:** Pencil, eraser, eyedropper, fill bucket, line, rectangle, ellipse, selection, move, pan/hand, and optional text tool.
+**Tools panel:** Pencil, eraser, smudge, eyedropper, fill bucket, line, rectangle, ellipse, selection, move, pan/hand, Crop/Extend, and optional text tool. Smudge blends and drags color from the active layer along the brush path, respects the current selection, and commits each drag as one undoable edit.
 
 **Palette panel:** Bundled Default, PICO-8, DawnBringer 16, Sweetie 16, and Game Boy palettes, plus editable saved palettes and add/remove swatch controls.
 
-**Color panel:** Foreground/background colors, color picker, hue selector, hexadecimal color input, and swap colors.
+**Color panel:** Foreground/background colors, color picker, hexadecimal color input, and swap colors. **Edit > Hue / Saturation** opens a compact adjustment dialog for the active layer (or selected pixels), with live preview and Apply/Cancel; Apply is undoable as one edit.
+
+**Effects menu:** Apply non-destructive Blur, Drop Shadow, Outer Glow, Inner Outline, or Outer Outline to the active layer. Each effect has editable settings, including a custom color where applicable, live preview, and Apply/Remove/Cancel controls. Effect settings persist with the project, participate in undo/redo, and travel with duplicated or copied layers.
 
 ### 3.4 Center canvas workspace
 
+- Show every open project in a document tab strip above the editor menu and toolbar. Selecting a tab switches to that project's canvas without closing other projects; each tab has an in-tab 20x20 close icon and prompts before discarding unsaved changes.
+- Ctrl+C copies a selected pixel region when a selection exists, or copies the active layer otherwise. Ctrl+V pastes a copied layer as a new layer in the active project, preserving its name, visibility, lock state, opacity, and canvas position.
 - Large central canvas with a transparency checkerboard.
 - Crisp pixel rendering using nearest-neighbor scaling.
 - Canvas zoom and pan navigation.
+- Crop/Extend resizes the canvas by dragging any edge or corner; a distinct boundary, shaded crop area, checkerboard extension, and live dimensions preview show the result before it is committed. Enter accepts the active resize, Escape cancels it, and committed changes support undo/redo.
 - Optional pixel grid at high zoom.
 - Optional standard or isometric project grid.
 - Grid origin, axes, guides, and snap feedback.
@@ -370,6 +375,8 @@ The native format must be versioned so future Zainypix releases can safely ident
 - **New:** Create a project and choose its dimensions and project mode.
 - **Open:** Open an existing `.zbit` project using the operating system file dialog.
 - **Open Recent:** Quickly reopen recently used projects.
+- Keep multiple open projects available as tabs so users can switch between canvases without closing or reopening files. Each tab can be closed independently, with unsaved changes protected by a save prompt.
+- Allow selected pixel artwork or the active layer to be copied from one tab and pasted into another using Ctrl+C and Ctrl+V.
 - **Save:** Save changes to the current project path.
 - **Save As:** Choose a new name and/or location through the operating system file dialog.
 - **Export:** Export image files separately from the native project.

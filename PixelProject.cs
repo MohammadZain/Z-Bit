@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
@@ -6,13 +7,52 @@ namespace Zainypix;
 internal sealed class PixelLayer(string name, Bitmap image)
 {
     internal const int TileSize = 64;
+    private Bitmap? effectRenderCache;
+    private readonly HashSet<Bitmap> ownedImages = [image];
     public string Name { get; internal set; } = name;
-    public Bitmap Image { get; } = image;
+    public Bitmap Image { get; private set; } = image;
+    internal List<LayerEffect> Effects { get; set; } = [];
     internal Dictionary<Point, int[]> OffCanvasTiles { get; set; } = [];
     public bool Visible { get; internal set; } = true;
     public bool Locked { get; internal set; }
     public byte Opacity { get; internal set; } = 255;
+    internal Bitmap RenderedImage => Effects.Count == 0
+        ? Image
+        : effectRenderCache ??= LayerEffectsRenderer.Render(Image, Effects);
     public override string ToString() => Name;
+
+    internal void InvalidateEffectRenderCache()
+    {
+        effectRenderCache?.Dispose();
+        effectRenderCache = null;
+    }
+
+    internal void ReplaceImage(Bitmap image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        ownedImages.Add(image);
+        Image = image;
+        InvalidateEffectRenderCache();
+    }
+
+    internal void PruneOwnedImages(HashSet<Bitmap> retainedImages)
+    {
+        foreach (Bitmap image in ownedImages.ToArray())
+        {
+            if (retainedImages.Contains(image))
+                continue;
+            image.Dispose();
+            ownedImages.Remove(image);
+        }
+    }
+
+    internal void Dispose()
+    {
+        InvalidateEffectRenderCache();
+        foreach (Bitmap image in ownedImages)
+            image.Dispose();
+        ownedImages.Clear();
+    }
 
     internal static Bitmap CreateTileBitmap(int[] pixels)
     {
@@ -72,7 +112,7 @@ internal sealed class PixelFrameClipboard : IDisposable
     {
         if (disposed) return;
         disposed = true;
-        foreach (PixelLayer layer in Layers) layer.Image.Dispose();
+        foreach (PixelLayer layer in Layers) layer.Dispose();
     }
 }
 
@@ -112,6 +152,7 @@ internal readonly record struct ProjectGridSettings(
 
 internal sealed class PixelProject : IDisposable
 {
+    internal const int MaximumCanvasDimension = 4096;
     internal const int MaximumLayers = 64;
     internal const int MaximumFrames = 1000;
     internal const int MaximumFrameDurationMilliseconds = 60000;
@@ -126,6 +167,8 @@ internal sealed class PixelProject : IDisposable
     private ProjectGridSettings gridSettings;
     private Dictionary<Point, int>? currentStroke;
     private int strokeColor;
+    private int smudgeColor;
+    private bool smudgeStroke;
     private long revision;
     private long nextRevision;
     private long savedRevision;
@@ -226,6 +269,20 @@ internal sealed class PixelProject : IDisposable
 
         currentStroke = new Dictionary<Point, int>();
         strokeColor = color.ToArgb();
+        smudgeStroke = false;
+    }
+
+    internal void BeginSmudgeStroke(Point point)
+    {
+        EnsureEditable();
+        if (currentStroke is not null)
+            throw new InvalidOperationException("A stroke is already in progress.");
+        if (point.X < 0 || point.X >= Width || point.Y < 0 || point.Y >= Height)
+            throw new ArgumentOutOfRangeException(nameof(point));
+
+        currentStroke = new Dictionary<Point, int>();
+        smudgeColor = Image.GetPixel(point.X, point.Y).ToArgb();
+        smudgeStroke = true;
     }
 
     public void DrawLine(Point start, Point end)
@@ -295,6 +352,124 @@ internal sealed class PixelProject : IDisposable
         {
             Changed?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    internal void SmudgeLine(
+        Point start,
+        Point end,
+        int brushSize,
+        Rectangle? clipRegion = null,
+        Bitmap? clipMask = null)
+    {
+        if (currentStroke is null || !smudgeStroke)
+            throw new InvalidOperationException("Start a smudge stroke before smudging.");
+        if (brushSize is < 1 or > MaximumBrushSize)
+            throw new ArgumentOutOfRangeException(nameof(brushSize));
+        if (clipMask is not null &&
+            (clipRegion is not Rectangle region || clipMask.Width != region.Width || clipMask.Height != region.Height))
+            throw new ArgumentException("The clipping mask must match the clipped region.", nameof(clipMask));
+
+        BitmapData? clipMaskData = null;
+        bool changed = false;
+        try
+        {
+            if (clipMask is not null)
+                clipMaskData = clipMask.LockBits(new Rectangle(0, 0, clipMask.Width, clipMask.Height),
+                    ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+
+            bool firstPoint = true;
+            foreach (Point point in LinePixels(start, end))
+            {
+                if (firstPoint && start != end)
+                {
+                    firstPoint = false;
+                    continue;
+                }
+                firstPoint = false;
+
+                int brushLeft = point.X - brushSize / 2;
+                int brushTop = point.Y - brushSize / 2;
+                long alpha = 0, premultipliedRed = 0, premultipliedGreen = 0,
+                    premultipliedBlue = 0, samples = 0;
+                for (int brushY = 0; brushY < brushSize; brushY++)
+                {
+                    int y = brushTop + brushY;
+                    if (y < 0 || y >= Height) continue;
+                    for (int brushX = 0; brushX < brushSize; brushX++)
+                    {
+                        int x = brushLeft + brushX;
+                        if (x < 0 || x >= Width) continue;
+                        if (clipRegion is Rectangle clippedRegion && !clippedRegion.Contains(x, y))
+                            continue;
+                        if (clipMaskData is not null)
+                        {
+                            Rectangle maskRegion = clipRegion!.Value;
+                            int maskX = x - maskRegion.X;
+                            int maskY = y - maskRegion.Y;
+                            int maskArgb = Marshal.ReadInt32(IntPtr.Add(clipMaskData.Scan0,
+                                maskY * clipMaskData.Stride + maskX * sizeof(int)));
+                            if ((maskArgb >> 24) == 0) continue;
+                        }
+
+                        Color destination = Image.GetPixel(x, y);
+                        int destinationArgb = destination.ToArgb();
+                        int smudgedArgb = BlendArgb(destinationArgb, smudgeColor, 128);
+                        if (smudgedArgb != destinationArgb)
+                        {
+                            var pixel = new Point(x, y);
+                            currentStroke.TryAdd(pixel, destinationArgb);
+                            Image.SetPixel(x, y, Color.FromArgb(smudgedArgb));
+                            changed = true;
+                        }
+
+                        alpha += destination.A;
+                        premultipliedRed += destination.R * destination.A;
+                        premultipliedGreen += destination.G * destination.A;
+                        premultipliedBlue += destination.B * destination.A;
+                        samples++;
+                    }
+                }
+
+                if (samples > 0)
+                {
+                    int pickedUpArgb = Color.FromArgb(
+                        (int)(alpha / samples),
+                        alpha == 0 ? 0 : (int)(premultipliedRed / alpha),
+                        alpha == 0 ? 0 : (int)(premultipliedGreen / alpha),
+                        alpha == 0 ? 0 : (int)(premultipliedBlue / alpha)).ToArgb();
+                    smudgeColor = BlendArgb(smudgeColor, pickedUpArgb, 64);
+                }
+            }
+        }
+        finally
+        {
+            if (clipMaskData is not null)
+                clipMask!.UnlockBits(clipMaskData);
+        }
+
+        if (changed)
+            Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static int BlendArgb(int destination, int source, int strength)
+    {
+        static int BlendChannel(int destinationChannel, int sourceChannel, int strength) =>
+            (destinationChannel * (255 - strength) + sourceChannel * strength + 127) / 255;
+
+        Color destinationColor = Color.FromArgb(destination);
+        Color sourceColor = Color.FromArgb(source);
+        int alpha = BlendChannel(destinationColor.A, sourceColor.A, strength);
+        int red = BlendChannel(destinationColor.R * destinationColor.A,
+            sourceColor.R * sourceColor.A, strength);
+        int green = BlendChannel(destinationColor.G * destinationColor.A,
+            sourceColor.G * sourceColor.A, strength);
+        int blue = BlendChannel(destinationColor.B * destinationColor.A,
+            sourceColor.B * sourceColor.A, strength);
+        return Color.FromArgb(
+            alpha,
+            alpha == 0 ? 0 : Math.Clamp((red + alpha / 2) / alpha, 0, 255),
+            alpha == 0 ? 0 : Math.Clamp((green + alpha / 2) / alpha, 0, 255),
+            alpha == 0 ? 0 : Math.Clamp((blue + alpha / 2) / alpha, 0, 255)).ToArgb();
     }
 
     internal static IEnumerable<Point> LinePixels(Point start, Point end)
@@ -661,6 +836,27 @@ internal sealed class PixelProject : IDisposable
             return;
         Dictionary<Point, int[]> tiles = layer.OffCanvasTiles;
         RecordLayerRegionEdit(layer, area, before, after, tiles, tiles);
+    }
+
+    internal void CommitLayerColorAdjustment(
+        PixelLayer layer, Rectangle area, Bitmap original, Bitmap adjusted)
+    {
+        EnsureNoStroke();
+        if (!ReferenceEquals(layer, activeLayer) || !layers.Contains(layer))
+            throw new ArgumentException("Only the active layer can be adjusted.", nameof(layer));
+        if (layer.Locked)
+            throw new InvalidOperationException("Unlock the selected layer before adjusting its colors.");
+        if (!layer.Visible)
+            throw new InvalidOperationException("Show the selected layer before adjusting its colors.");
+        if (original.Size != layer.Image.Size || adjusted.Size != layer.Image.Size)
+            throw new ArgumentException("Adjustment images must match the layer dimensions.");
+        ValidateRegion(area);
+
+        int[] before = ReadCanvasRegion(original, area);
+        int[] after = ReadCanvasRegion(adjusted, area);
+        if (before.AsSpan().SequenceEqual(after))
+            return;
+        RecordLayerRegionEdit(layer, area, before, after, layer.OffCanvasTiles, layer.OffCanvasTiles);
     }
 
     private void ApplyRegionOffset(Rectangle region, Point destination, Bitmap? selectionMask, bool clearSource)
@@ -1241,12 +1437,24 @@ internal sealed class PixelProject : IDisposable
         if (currentStroke.Count > 0)
         {
             long newRevision = ++nextRevision;
-            undo.Push(new Stroke(Image, currentStroke, strokeColor, revision, newRevision));
+            if (smudgeStroke)
+            {
+                var after = currentStroke.Keys.ToDictionary(
+                    point => point,
+                    point => Image.GetPixel(point.X, point.Y).ToArgb());
+                undo.Push(new SmudgeEdit(Image, currentStroke, after, revision, newRevision));
+            }
+            else
+            {
+                undo.Push(new Stroke(Image, currentStroke, strokeColor, revision, newRevision));
+            }
             revision = newRevision;
             DiscardRedo();
             MarkEdited();
         }
         currentStroke = null;
+        smudgeStroke = false;
+        smudgeColor = 0;
     }
 
     public void Undo()
@@ -1322,7 +1530,7 @@ internal sealed class PixelProject : IDisposable
 
     public void Dispose()
     {
-        foreach (PixelLayer layer in ownedLayers) layer.Image.Dispose();
+        foreach (PixelLayer layer in ownedLayers) layer.Dispose();
     }
 
     internal static PixelProject FromLayers(string name, List<PixelLayer> loadedLayers, int activeIndex)
@@ -1387,13 +1595,14 @@ internal sealed class PixelProject : IDisposable
                 {
                     Visible = layer.Visible,
                     Locked = layer.Locked,
-                    Opacity = layer.Opacity
+                    Opacity = layer.Opacity,
+                    Effects = layer.Effects.ToList()
                 });
             }
         }
         catch
         {
-            foreach (PixelLayer layer in newLayers) layer.Image.Dispose();
+            foreach (PixelLayer layer in newLayers) layer.Dispose();
             throw;
         }
         var frame = new PixelFrame(NextFrameName(), newLayers, newLayers[activeLayerIndex], ActiveFrame.DurationMilliseconds);
@@ -1462,13 +1671,14 @@ internal sealed class PixelProject : IDisposable
                     Visible = layer.Visible,
                     Locked = layer.Locked,
                     Opacity = layer.Opacity,
+                    Effects = layer.Effects.ToList(),
                     OffCanvasTiles = layer.OffCanvasTiles
                 });
             }
         }
         catch
         {
-            foreach (PixelLayer layer in clones) layer.Image.Dispose();
+            foreach (PixelLayer layer in clones) layer.Dispose();
             throw;
         }
         return clones;
@@ -1563,8 +1773,11 @@ internal sealed class PixelProject : IDisposable
         {
             if (retained.Contains(layer.Image)) continue;
             ownedLayers.Remove(layer);
-            layer.Image.Dispose();
+            layer.Dispose();
+            continue;
         }
+        foreach (PixelLayer layer in ownedLayers)
+            layer.PruneOwnedImages(retained);
     }
 
     public void SelectLayer(PixelLayer layer)
@@ -1592,11 +1805,132 @@ internal sealed class PixelProject : IDisposable
         gridSettings = settings;
     }
 
+    internal void ResizeCanvas(Rectangle canvasBounds)
+    {
+        EnsureNoStroke();
+        if (canvasBounds.Width is < 1 or > MaximumCanvasDimension ||
+            canvasBounds.Height is < 1 or > MaximumCanvasDimension ||
+            (long)canvasBounds.X + canvasBounds.Width is < int.MinValue or > int.MaxValue ||
+            (long)canvasBounds.Y + canvasBounds.Height is < int.MinValue or > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(canvasBounds),
+                $"Canvas dimensions must be between 1 and {MaximumCanvasDimension} pixels.");
+
+        int currentWidth = Width;
+        int currentHeight = Height;
+        if (canvasBounds == new Rectangle(0, 0, currentWidth, currentHeight))
+            return;
+
+        long shiftedOriginX = (long)gridSettings.Origin.X - canvasBounds.X;
+        long shiftedOriginY = (long)gridSettings.Origin.Y - canvasBounds.Y;
+        if (shiftedOriginX < int.MinValue || shiftedOriginX > int.MaxValue ||
+            shiftedOriginY < int.MinValue || shiftedOriginY > int.MaxValue)
+            throw new InvalidOperationException("The canvas cannot be resized beyond the supported grid origin.");
+        ProjectGridSettings resizedGrid = gridSettings with
+        {
+            Origin = new Point((int)shiftedOriginX, (int)shiftedOriginY)
+        };
+        ValidateGridSettings(resizedGrid);
+
+        var resizedLayers = new List<CanvasResizeLayerState>();
+        try
+        {
+            foreach (PixelLayer layer in frames.SelectMany(frame => frame.Layers).Distinct())
+            {
+                if (layer.Image.Width != currentWidth || layer.Image.Height != currentHeight)
+                    throw new InvalidOperationException("All project layers must have the same canvas dimensions.");
+                resizedLayers.Add(CreateResizedLayer(layer, canvasBounds));
+            }
+        }
+        catch
+        {
+            foreach (CanvasResizeLayerState state in resizedLayers)
+                state.ResizedImage.Dispose();
+            throw;
+        }
+
+        long newRevision = ++nextRevision;
+        var edit = new CanvasResizeEdit(this, resizedLayers.ToArray(), gridSettings, resizedGrid,
+            revision, newRevision);
+        edit.Apply(true);
+        undo.Push(edit);
+        revision = newRevision;
+        DiscardRedo();
+        MarkEdited();
+    }
+
+    private static CanvasResizeLayerState CreateResizedLayer(PixelLayer layer, Rectangle canvasBounds)
+    {
+        int width = canvasBounds.Width;
+        int height = canvasBounds.Height;
+        int[] resizedPixels = new int[checked(width * height)];
+        var resizedOffCanvas = new Dictionary<Point, int[]>();
+
+        void SetPixel(long originalX, long originalY, int color)
+        {
+            if (color == 0)
+                return;
+            long x = originalX - canvasBounds.X;
+            long y = originalY - canvasBounds.Y;
+            if (x < int.MinValue || x > int.MaxValue || y < int.MinValue || y > int.MaxValue)
+                throw new InvalidOperationException("Layer pixels exceed the supported canvas coordinate range.");
+            if (x >= 0 && x < width && y >= 0 && y < height)
+            {
+                resizedPixels[(int)y * width + (int)x] = color;
+                return;
+            }
+
+            var tile = new Point((int)x >> 6, (int)y >> 6);
+            if (!resizedOffCanvas.TryGetValue(tile, out int[]? tilePixels))
+                resizedOffCanvas.Add(tile, tilePixels = new int[PixelLayer.TileSize * PixelLayer.TileSize]);
+            tilePixels[((int)y & 63) * PixelLayer.TileSize + ((int)x & 63)] = color;
+        }
+
+        int[] originalPixels = ReadBitmapPixels(layer.Image);
+        for (int y = 0; y < layer.Image.Height; y++)
+            for (int x = 0; x < layer.Image.Width; x++)
+                SetPixel(x, y, originalPixels[y * layer.Image.Width + x]);
+
+        foreach (var (tile, pixels) in layer.OffCanvasTiles)
+        {
+            long tileLeft = (long)tile.X * PixelLayer.TileSize;
+            long tileTop = (long)tile.Y * PixelLayer.TileSize;
+            for (int y = 0; y < PixelLayer.TileSize; y++)
+            {
+                for (int x = 0; x < PixelLayer.TileSize; x++)
+                {
+                    int color = pixels[y * PixelLayer.TileSize + x];
+                    if (color != 0)
+                        SetPixel(tileLeft + x, tileTop + y, color);
+                }
+            }
+        }
+
+        var resizedImage = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        try
+        {
+            BitmapData data = resizedImage.LockBits(new Rectangle(0, 0, width, height),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                for (int y = 0; y < height; y++)
+                    Marshal.Copy(resizedPixels, y * width, IntPtr.Add(data.Scan0, y * data.Stride), width);
+            }
+            finally { resizedImage.UnlockBits(data); }
+            return new CanvasResizeLayerState(layer, layer.Image, resizedImage,
+                layer.OffCanvasTiles, resizedOffCanvas);
+        }
+        catch
+        {
+            resizedImage.Dispose();
+            throw;
+        }
+    }
+
     private static void ValidateGridSettings(ProjectGridSettings settings)
     {
         if (!Enum.IsDefined(settings.Mode) || settings.TileWidth is < 1 or > 4096 ||
             settings.TileHeight is < 1 or > 4096 ||
-            settings.Origin.X is < -8192 or > 8192 || settings.Origin.Y is < -8192 or > 8192 ||
+            settings.Origin.X is < -16384 or > 16384 || settings.Origin.Y is < -16384 or > 16384 ||
             settings.HorizontalDivisions is < 1 or > 64 || settings.VerticalDivisions is < 1 or > 64 ||
             !Enum.IsDefined(settings.SnapMode) ||
             settings.Mode == ProjectGridMode.Standard && settings.SnapMode is GridSnapMode.Tile or GridSnapMode.Subdivision)
@@ -1621,9 +1955,40 @@ internal sealed class PixelProject : IDisposable
             Visible = activeLayer.Visible,
             Locked = activeLayer.Locked,
             Opacity = activeLayer.Opacity,
+            Effects = activeLayer.Effects.ToList(),
             OffCanvasTiles = activeLayer.OffCanvasTiles
         };
         InsertLayer(layer);
+    }
+
+    internal void PasteLayer(Bitmap source, string name, bool visible, bool locked, byte opacity,
+        IReadOnlyList<LayerEffect>? effects = null)
+    {
+        EnsureNoStroke();
+        if (layers.Count >= MaximumLayers)
+            throw new InvalidOperationException($"A project can have at most {MaximumLayers} layers.");
+        ArgumentNullException.ThrowIfNull(source);
+        IReadOnlyList<LayerEffect> copiedEffects = effects ?? [];
+        ValidateLayerEffects(copiedEffects);
+        var image = new Bitmap(Width, Height, PixelFormat.Format32bppArgb);
+        try
+        {
+            using Graphics graphics = Graphics.FromImage(image);
+            graphics.DrawImageUnscaled(source, 0, 0);
+            var layer = new PixelLayer(name, image)
+            {
+                Visible = visible,
+                Locked = locked,
+                Opacity = opacity,
+                Effects = copiedEffects.ToList()
+            };
+            InsertLayer(layer);
+        }
+        catch
+        {
+            image.Dispose();
+            throw;
+        }
     }
 
     private void InsertLayer(PixelLayer layer)
@@ -1762,6 +2127,31 @@ internal sealed class PixelProject : IDisposable
         if (previous != value) ChangeLayer(forward => layer.Opacity = forward ? value : previous, layer);
     }
 
+    internal void SetLayerEffects(PixelLayer layer, IReadOnlyList<LayerEffect> effects)
+    {
+        EnsureNoStroke();
+        if (!layers.Contains(layer))
+            throw new ArgumentException("Layer is not in this project.", nameof(layer));
+        if (!ReferenceEquals(layer, activeLayer))
+            throw new ArgumentException("Only the active layer can have its effects changed.", nameof(layer));
+        EnsureEditable();
+        ArgumentNullException.ThrowIfNull(effects);
+        ValidateLayerEffects(effects);
+        LayerEffect[] updated = effects.ToArray();
+        LayerEffect[] previous = layer.Effects.ToArray();
+        if (previous.SequenceEqual(updated))
+            return;
+        ChangeLayer(forward => layer.Effects = (forward ? updated : previous).ToList(), layer);
+    }
+
+    private static void ValidateLayerEffects(IReadOnlyList<LayerEffect> effects)
+    {
+        if (effects.Count > LayerEffect.MaximumEffects ||
+            effects.Any(effect => effect is null || !effect.IsValid) ||
+            effects.Select(effect => effect.Kind).Distinct().Count() != effects.Count)
+            throw new ArgumentException("The layer effects are invalid.", nameof(effects));
+    }
+
     public void MergeDown()
     {
         EnsureNoStroke();
@@ -1884,7 +2274,7 @@ internal sealed class PixelProject : IDisposable
     {
         PixelLayer[] visible = source.Where(layer => layer.Visible && layer.Opacity != 0).ToArray();
         if (visible.Length == 1 && visible[0].Opacity == 255)
-            return visible[0].Image.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format32bppArgb);
+            return visible[0].RenderedImage.Clone(new Rectangle(0, 0, width, height), PixelFormat.Format32bppArgb);
         var result = new Bitmap(width, height, PixelFormat.Format32bppArgb);
         try
         {
@@ -1903,12 +2293,24 @@ internal sealed class PixelProject : IDisposable
     internal static void DrawLayer(Graphics graphics, PixelLayer layer, RectangleF destination, int width, int height)
     {
         if (!layer.Visible || layer.Opacity == 0) return;
-        using var attributes = new ImageAttributes();
-        var matrix = new ColorMatrix { Matrix33 = layer.Opacity / 255f };
-        attributes.SetColorMatrix(matrix);
-        graphics.DrawImage(layer.Image,
-            [new PointF(destination.Left, destination.Top), new PointF(destination.Right, destination.Top), new PointF(destination.Left, destination.Bottom)],
-            new RectangleF(0, 0, width, height), GraphicsUnit.Pixel, attributes);
+        GraphicsState state = graphics.Save();
+        try
+        {
+            graphics.InterpolationMode = InterpolationMode.NearestNeighbor;
+            graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            graphics.SmoothingMode = SmoothingMode.None;
+            using var attributes = new ImageAttributes();
+            var matrix = new ColorMatrix { Matrix33 = layer.Opacity / 255f };
+            attributes.SetColorMatrix(matrix);
+            graphics.DrawImage(layer.RenderedImage,
+                [new PointF(destination.Left, destination.Top), new PointF(destination.Right, destination.Top),
+                    new PointF(destination.Left, destination.Bottom)],
+                new RectangleF(0, 0, width, height), GraphicsUnit.Pixel, attributes);
+        }
+        finally
+        {
+            graphics.Restore(state);
+        }
     }
 
     private void ChangeLayer(Action<bool> apply, params PixelLayer[] referencedLayers)
@@ -1964,6 +2366,8 @@ internal sealed class PixelProject : IDisposable
     private void MarkEdited()
     {
         SyncActiveFrame();
+        foreach (PixelLayer layer in ownedLayers)
+            layer.InvalidateEffectRenderCache();
         LastUpdated = DateTime.Now;
         HasEdits = true;
         Changed?.Invoke(this, EventArgs.Empty);
@@ -1987,6 +2391,31 @@ internal sealed class PixelProject : IDisposable
     {
         public IEnumerable<Bitmap> Images => [];
         public void Apply(bool forward) => Change(forward);
+    }
+
+    private sealed record CanvasResizeLayerState(PixelLayer Layer, Bitmap OriginalImage, Bitmap ResizedImage,
+        Dictionary<Point, int[]> OriginalOffCanvas, Dictionary<Point, int[]> ResizedOffCanvas);
+
+    private sealed record CanvasResizeEdit(
+        PixelProject Project,
+        CanvasResizeLayerState[] Layers,
+        ProjectGridSettings OriginalGrid,
+        ProjectGridSettings ResizedGrid,
+        long BeforeRevision,
+        long AfterRevision) : IEdit
+    {
+        public IEnumerable<Bitmap> Images =>
+            Layers.SelectMany(state => new[] { state.OriginalImage, state.ResizedImage });
+
+        public void Apply(bool forward)
+        {
+            foreach (CanvasResizeLayerState state in Layers)
+            {
+                state.Layer.ReplaceImage(forward ? state.ResizedImage : state.OriginalImage);
+                state.Layer.OffCanvasTiles = forward ? state.ResizedOffCanvas : state.OriginalOffCanvas;
+            }
+            Project.gridSettings = forward ? ResizedGrid : OriginalGrid;
+        }
     }
 
     private sealed record RegionEdit(Bitmap Image, Rectangle Area, int[] Before, int[] After,
@@ -2054,6 +2483,21 @@ internal sealed class PixelProject : IDisposable
             {
                 Image.SetPixel(point.X, point.Y, System.Drawing.Color.FromArgb(forward ? Color : previous));
             }
+        }
+    }
+
+    private sealed record SmudgeEdit(
+        Bitmap Image,
+        Dictionary<Point, int> Before,
+        Dictionary<Point, int> After,
+        long BeforeRevision,
+        long AfterRevision) : IEdit
+    {
+        public IEnumerable<Bitmap> Images => [Image];
+        public void Apply(bool forward)
+        {
+            foreach (var (point, color) in forward ? After : Before)
+                Image.SetPixel(point.X, point.Y, Color.FromArgb(color));
         }
     }
 

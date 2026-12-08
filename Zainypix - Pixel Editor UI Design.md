@@ -25,13 +25,14 @@ This document describes the interface appearance and panel arrangement. Product 
 
 The reference screenshot is approximately **1672 × 941 px**. Treat these proportions as the starting layout, not as a fixed minimum window size.
 
-The application window is divided into five horizontal zones:
+The application window is divided into six horizontal zones:
 
 1. Window title bar.
-2. Main menu bar.
-3. Quick-access toolbar.
-4. Main editing workspace.
-5. Bottom animation timeline, aligned beneath the center and right workspace.
+2. Open-project tab strip for switching between canvases, with an in-tab 20x20 close icon on each tab.
+3. Main menu bar.
+4. Quick-access toolbar.
+5. Main editing workspace.
+6. Bottom animation timeline, aligned beneath the center and right workspace.
 
 The main editing workspace has three columns:
 
@@ -98,13 +99,14 @@ Place the menu directly below the title bar.
 
 Recommended menu order:
 
-`File` · `Edit` · `Sprite` · `Layer` · `Frame` · `Select` · `View` · `Help`
+`File` · `Edit` · `Effects` · `Sprite` · `Layer` · `Frame` · `Select` · `View` · `Help`
 
 Menu behavior:
 - Open menus on click.
 - Support keyboard navigation.
 - Show keyboard shortcuts beside commands where available.
 - Keep menu height and spacing compact, matching the screenshot.
+- The Effects menu provides non-destructive Blur, Drop Shadow, Outer Glow, Inner Outline, and Outer Outline controls for the active layer, with live previews and custom effect colors where applicable.
 
 The File menu should contain the local computer file workflow: New, Open, Save, Save As, Recent Projects, Export PNG, Export All Frames, and Exit.
 
@@ -198,6 +200,7 @@ Place Color below Palette.
 Include:
 - Large two-dimensional color field.
 - Vertical hue strip on its right.
+- An **Edit > Hue / Saturation** command that opens a compact modal adjustment dialog for the active layer. Its sliders start neutral (0°, 100%, 100%) and live-preview the whole layer or selected pixels, with Apply/Cancel controls.
 - Foreground and background color swatches.
 - Swap foreground/background control.
 - Hex color input.

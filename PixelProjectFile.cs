@@ -7,9 +7,9 @@ namespace Zainypix;
 
 internal static partial class PixelProjectFile
 {
-    private const int CurrentVersion = 6;
+    private const int CurrentVersion = 7;
     private const long MaximumMetadataLength = 16 * 1024 * 1024;
-    private const int MaximumDimension = 4096;
+    private const int MaximumDimension = PixelProject.MaximumCanvasDimension;
     internal const int MaximumExportDimension = 8192;
     private static readonly HashSet<string> ReservedWindowsFileNames = new(
         ["CON", "PRN", "AUX", "NUL",
@@ -45,7 +45,8 @@ internal static partial class PixelProjectFile
                 project.GridSettings.HorizontalDivisions, project.GridSettings.VerticalDivisions,
                 project.GridSettings.ShowSubdivisions, project.GridSettings.SnapMode.ToString()),
             project.Frames.Select(frame => new FrameMetadata(frame.Name, frame.DurationMilliseconds,
-                frame.Layers.Select(layer => new LayerMetadata(layer.Name, layer.Visible, layer.Locked, layer.Opacity)).ToList(),
+                frame.Layers.Select(layer => new LayerMetadata(layer.Name, layer.Visible, layer.Locked,
+                    layer.Opacity, layer.Effects.ToList())).ToList(),
                 frame.Layers.IndexOf(frame.ActiveLayer))).ToList(),
             project.ActiveFrameIndex);
         using (Stream metadata = archive.CreateEntry("manifest.json").Open())
@@ -228,18 +229,21 @@ internal static partial class PixelProjectFile
                                 metadataLayer.Name.Length > 100 || metadataLayer.Visible is null ||
                                 metadataLayer.Locked is null || metadataLayer.Opacity is null or < 0 or > 255)
                                 throw new InvalidDataException("A layer's metadata is invalid.");
-                            layers.Add(new PixelLayer(metadataLayer.Name,
+                            List<LayerEffect> effects = ReadLayerEffects(metadataLayer, manifest.Version);
+                            var layer = new PixelLayer(metadataLayer.Name,
                                 LoadLayer($"frames/{frameIndex}/layers/{layerIndex}.png"))
                             {
                                 Visible = metadataLayer.Visible.Value,
                                 Locked = metadataLayer.Locked.Value,
-                                Opacity = (byte)metadataLayer.Opacity.Value
-                            });
+                                Opacity = (byte)metadataLayer.Opacity.Value,
+                                Effects = effects
+                            };
+                            layers.Add(layer);
                         }
                     }
                     catch
                     {
-                        foreach (PixelLayer layer in layers) layer.Image.Dispose();
+                        foreach (PixelLayer layer in layers) layer.Dispose();
                         throw;
                     }
                     frames.Add(new PixelFrame(metadataFrame.Name, layers,
@@ -251,7 +255,7 @@ internal static partial class PixelProjectFile
             {
                 foreach (PixelFrame frame in frames)
                     foreach (PixelLayer layer in frame.Layers)
-                        layer.Image.Dispose();
+                        layer.Dispose();
                 throw;
             }
         }
@@ -269,18 +273,21 @@ internal static partial class PixelProjectFile
                     if (metadataLayer is null || string.IsNullOrWhiteSpace(metadataLayer.Name) || metadataLayer.Name.Length > 100 ||
                         metadataLayer.Visible is null || metadataLayer.Locked is null || metadataLayer.Opacity is null or < 0 or > 255)
                         throw new InvalidDataException("A layer's metadata is invalid.");
-                    layers.Add(new PixelLayer(metadataLayer.Name, LoadLayer($"layers/{i}.png"))
+                    List<LayerEffect> effects = ReadLayerEffects(metadataLayer, manifest.Version);
+                    var layer = new PixelLayer(metadataLayer.Name, LoadLayer($"layers/{i}.png"))
                     {
                         Visible = metadataLayer.Visible.Value,
                         Locked = metadataLayer.Locked.Value,
-                        Opacity = (byte)metadataLayer.Opacity.Value
-                    });
+                        Opacity = (byte)metadataLayer.Opacity.Value,
+                        Effects = effects
+                    };
+                    layers.Add(layer);
                 }
                 project = PixelProject.FromLayers(manifest.Name, layers, manifest.ActiveLayer.Value);
             }
             catch
             {
-                foreach (PixelLayer layer in layers) layer.Image.Dispose();
+                foreach (PixelLayer layer in layers) layer.Dispose();
                 throw;
             }
         }
@@ -337,10 +344,21 @@ internal static partial class PixelProjectFile
         return entries[0];
     }
 
+    private static List<LayerEffect> ReadLayerEffects(LayerMetadata metadataLayer, int version)
+    {
+        List<LayerEffect> effects = version >= 7 ? metadataLayer.Effects ?? [] : [];
+        if (effects.Count > LayerEffect.MaximumEffects ||
+            effects.Any(effect => effect is null || !effect.IsValid) ||
+            effects.Select(effect => effect.Kind).Distinct().Count() != effects.Count)
+            throw new InvalidDataException("A layer's effects are invalid.");
+        return effects;
+    }
+
     private sealed record Manifest(int Version, string Name, int Width, int Height,
         List<LayerMetadata>? Layers = null, int? ActiveLayer = null, GridMetadata? Grid = null,
         List<FrameMetadata>? Frames = null, int? ActiveFrame = null);
-    private sealed record LayerMetadata(string Name, bool? Visible, bool? Locked, int? Opacity);
+    private sealed record LayerMetadata(string Name, bool? Visible, bool? Locked, int? Opacity,
+        List<LayerEffect>? Effects = null);
     private sealed record GridMetadata(string Mode, int TileWidth, int TileHeight, int OriginX, int OriginY,
         bool Visible, bool HighlightOrigin, int ColorArgb, int? SubdivisionColorArgb, int HorizontalDivisions,
         int VerticalDivisions, bool ShowSubdivisions, string SnapMode);

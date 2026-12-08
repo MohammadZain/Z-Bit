@@ -173,6 +173,59 @@ using (var brushProject = new PixelProject("Brush size", 5, 5))
         "Undo did not reverse the entire brush stroke.");
 }
 
+using (var smudgeProject = new PixelProject("Smudge stroke", 5, 1))
+{
+    smudgeProject.Image.SetPixel(0, 0, Color.Red);
+    smudgeProject.Image.SetPixel(1, 0, Color.Red);
+    smudgeProject.Image.SetPixel(2, 0, Color.Blue);
+    smudgeProject.Image.SetPixel(3, 0, Color.Blue);
+    smudgeProject.Image.SetPixel(4, 0, Color.Blue);
+    smudgeProject.BeginSmudgeStroke(new Point(1, 0));
+    smudgeProject.SmudgeLine(new Point(1, 0), new Point(3, 0), 1);
+    smudgeProject.EndStroke();
+    int[] smudgedPixels = Enumerable.Range(0, 5)
+        .Select(x => smudgeProject.Image.GetPixel(x, 0).ToArgb()).ToArray();
+    Check(smudgedPixels[1] == Color.Red.ToArgb() &&
+        smudgedPixels[2] != Color.Blue.ToArgb() &&
+        smudgedPixels[3] != Color.Blue.ToArgb() &&
+        smudgedPixels[4] == Color.Blue.ToArgb(),
+        "The smudge stroke did not blend colors along its path while preserving untouched pixels.");
+    smudgeProject.Undo();
+    Check(Enumerable.Range(0, 5).Select(x => smudgeProject.Image.GetPixel(x, 0).ToArgb())
+        .SequenceEqual([Color.Red.ToArgb(), Color.Red.ToArgb(), Color.Blue.ToArgb(),
+            Color.Blue.ToArgb(), Color.Blue.ToArgb()]),
+        "Undo did not restore every pixel changed by the smudge stroke.");
+    smudgeProject.Redo();
+    Check(Enumerable.Range(0, 5).Select(x => smudgeProject.Image.GetPixel(x, 0).ToArgb())
+        .SequenceEqual(smudgedPixels),
+        "Redo did not reproduce the smudge stroke.");
+}
+
+using (var smudgeTransparencyProject = new PixelProject("Smudge transparency", 2, 1))
+{
+    smudgeTransparencyProject.Image.SetPixel(0, 0, Color.Red);
+    smudgeTransparencyProject.BeginSmudgeStroke(Point.Empty);
+    smudgeTransparencyProject.SmudgeLine(Point.Empty, new Point(1, 0), 1);
+    smudgeTransparencyProject.EndStroke();
+    Color smearedEdge = smudgeTransparencyProject.Image.GetPixel(1, 0);
+    Check(smearedEdge.A > 0 && smearedEdge.R == 255,
+        "Smudging color onto transparency introduced a dark color fringe.");
+}
+
+using (var crispPixelProject = new PixelProject("Crisp pixel rendering", 2, 1))
+using (var scaledCanvas = new Bitmap(8, 4, PixelFormat.Format32bppArgb))
+using (Graphics graphics = Graphics.FromImage(scaledCanvas))
+{
+    crispPixelProject.Image.SetPixel(0, 0, Color.Red);
+    crispPixelProject.Image.SetPixel(1, 0, Color.Blue);
+    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+    PixelProject.DrawLayer(graphics, crispPixelProject.ActiveLayer, new RectangleF(0, 0, 8, 4), 2, 1);
+    Check(scaledCanvas.GetPixel(3, 1).ToArgb() == Color.Red.ToArgb() &&
+        scaledCanvas.GetPixel(4, 1).ToArgb() == Color.Blue.ToArgb() &&
+        graphics.InterpolationMode == System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic,
+        "Layer rendering blurred pixel boundaries or changed the caller's graphics settings.");
+}
+
 using (var project = new PixelProject("Layers", 2, 2))
 {
     PixelLayer bottom = project.ActiveLayer;
@@ -715,10 +768,44 @@ using (var project = new PixelProject("Off-canvas limits", 1, 1))
         "A rejected move damaged the off-canvas pixels.");
 }
 
+using (var project = new PixelProject("Canvas resize", 3, 2))
+{
+    project.Image.SetPixel(0, 0, Color.Red);
+    project.Image.SetPixel(2, 1, Color.Blue);
+    project.AddFrame();
+    project.Image.SetPixel(0, 1, Color.Green);
+    project.SelectFrame(0);
+    project.SetGridSettings(project.GridSettings with { Origin = new Point(1, 1) });
+    project.ResizeCanvas(new Rectangle(-1, -1, 5, 4));
+    Check(project.Width == 5 && project.Height == 4 &&
+        project.Image.GetPixel(1, 1).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(3, 2).ToArgb() == Color.Blue.ToArgb() &&
+        project.Frames[1].Layers[0].Image.GetPixel(1, 2).ToArgb() == Color.Green.ToArgb() &&
+        project.GridSettings.Origin == new Point(2, 2),
+        "Extending the canvas did not preserve artwork across frames or reposition the grid origin.");
+    project.Undo();
+    Check(project.Width == 3 && project.Height == 2 &&
+        project.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(2, 1).ToArgb() == Color.Blue.ToArgb() &&
+        project.GridSettings.Origin == new Point(1, 1),
+        "Undo did not restore the original canvas size, pixels, and grid origin.");
+    project.Redo();
+    project.ResizeCanvas(new Rectangle(1, 1, 3, 2));
+    Check(project.Width == 3 && project.Height == 2 &&
+        project.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+        project.Image.GetPixel(2, 1).ToArgb() == Color.Blue.ToArgb() &&
+        project.Frames[1].Layers[0].Image.GetPixel(0, 1).ToArgb() == Color.Green.ToArgb(),
+        "Cropping the canvas did not retain the pixels inside the new bounds.");
+    project.Undo();
+    Check(project.Width == 5 && project.Height == 4,
+        "Undo did not restore the previous canvas after cropping.");
+}
+
 string directory = Path.Combine(Path.GetTempPath(), $"zbit-layer-tests-{Guid.NewGuid():N}");
 Directory.CreateDirectory(directory);
 string path = Path.Combine(directory, "layers.zbit");
 string offCanvasPath = Path.Combine(directory, "off-canvas.zbit");
+string effectsPath = Path.Combine(directory, "effects.zbit");
 string recoveryDirectory = Path.Combine(directory, "recovery");
 string recoveryOriginalPath = Path.Combine(directory, "recovery-original.zbit");
 string palettePath = Path.Combine(directory, "palette.json");
@@ -741,6 +828,55 @@ string sheetPath = Path.Combine(directory, "spritesheet.png");
 string sheetMetadataPath = Path.ChangeExtension(sheetPath, ".json");
 try
 {
+    using (var artwork = new Bitmap(5, 5, PixelFormat.Format32bppArgb))
+    {
+        for (int y = 1; y <= 3; y++)
+            for (int x = 1; x <= 3; x++)
+                artwork.SetPixel(x, y, Color.Red);
+
+        using Bitmap outerOutline = LayerEffectsRenderer.Render(artwork,
+            [new LayerEffect(LayerEffectKind.OuterOutline, 1, 100, Color.Blue.ToArgb())]);
+        using Bitmap innerOutline = LayerEffectsRenderer.Render(artwork,
+            [new LayerEffect(LayerEffectKind.InnerOutline, 1, 100, Color.Lime.ToArgb())]);
+        using Bitmap dropShadow = LayerEffectsRenderer.Render(artwork,
+            [new LayerEffect(LayerEffectKind.DropShadow, 0, 100, Color.Black.ToArgb(), 1, 0)]);
+        using Bitmap outerGlow = LayerEffectsRenderer.Render(artwork,
+            [new LayerEffect(LayerEffectKind.OuterGlow, 1, 100, Color.Blue.ToArgb())]);
+        using Bitmap blur = LayerEffectsRenderer.Render(artwork,
+            [new LayerEffect(LayerEffectKind.Blur, 1, 100, Color.White.ToArgb())]);
+        Check(outerOutline.GetPixel(0, 2).ToArgb() == Color.Blue.ToArgb() &&
+            outerOutline.GetPixel(1, 2).ToArgb() == Color.Red.ToArgb() &&
+            innerOutline.GetPixel(1, 2).ToArgb() == Color.Lime.ToArgb() &&
+            innerOutline.GetPixel(2, 2).ToArgb() == Color.Red.ToArgb() &&
+            dropShadow.GetPixel(4, 2).ToArgb() == Color.Black.ToArgb() &&
+            outerGlow.GetPixel(0, 2).A > 0 && outerGlow.GetPixel(0, 2).B > 0 &&
+            blur.GetPixel(0, 2).A > 0 && artwork.GetPixel(0, 2).A == 0,
+            "One or more layer effects rendered incorrectly or modified their source artwork.");
+    }
+
+    using (var effectsProject = new PixelProject("Layer effects", 5, 5))
+    {
+        for (int y = 1; y <= 3; y++)
+            for (int x = 1; x <= 3; x++)
+                effectsProject.ActiveLayer.Image.SetPixel(x, y, Color.Red);
+        var outerOutline = new LayerEffect(LayerEffectKind.OuterOutline, 1, 100, Color.Blue.ToArgb());
+        effectsProject.SetLayerEffects(effectsProject.ActiveLayer, [outerOutline]);
+        Bitmap firstRender = effectsProject.ActiveLayer.RenderedImage;
+        using (Bitmap composite = effectsProject.CreateComposite())
+            Check(composite.GetPixel(0, 2).ToArgb() == Color.Blue.ToArgb(),
+                "The project composite did not include non-destructive layer effects.");
+        effectsProject.Undo();
+        Check(effectsProject.ActiveLayer.Effects.Count == 0 &&
+            !ReferenceEquals(firstRender, effectsProject.ActiveLayer.RenderedImage),
+            "Undo did not remove the layer effect or invalidate its render cache.");
+        effectsProject.Redo();
+        PixelProjectFile.Save(effectsProject, effectsPath, false);
+        using PixelProject reopenedEffects = PixelProjectFile.Load(effectsPath);
+        Check(reopenedEffects.ActiveLayer.Effects.SequenceEqual([outerOutline]) &&
+            reopenedEffects.ActiveLayer.Image.GetPixel(0, 2).A == 0,
+            "Layer effects did not persist separately from source pixels.");
+    }
+
     using (var offCanvasProject = new PixelProject("Session-only pixels", 2, 1))
     {
         offCanvasProject.Image.SetPixel(1, 0, Color.Red);
@@ -756,21 +892,27 @@ try
             "Saving prevented off-canvas pixels from being moved back during the session.");
     }
 
-    var expectedWorkspace = new WorkspacePreferences(2,
+    var expectedWorkspace = new WorkspacePreferences(3,
     [
         new WorkspacePanelPreference("tools", WorkspaceDockLocation.Left, true, Rectangle.Empty),
         new WorkspacePanelPreference("layers", WorkspaceDockLocation.LeftOfPreview, true, Rectangle.Empty),
         new WorkspacePanelPreference("preview", WorkspaceDockLocation.Right, true, Rectangle.Empty),
         new WorkspacePanelPreference("timeline", WorkspaceDockLocation.Bottom, false, Rectangle.Empty)
-    ], new WindowPreference(new Rectangle(100, 120, 900, 600), true));
+    ], new WindowPreference(new Rectangle(100, 120, 900, 600), true),
+        new WorkspaceColorPreferences(Color.Red.ToArgb(), Color.Blue.ToArgb()));
     var workspaceStore = new WorkspacePreferencesStore(workspacePath);
     workspaceStore.Save(expectedWorkspace);
     WorkspacePreferences restoredWorkspace = workspaceStore.Load()
         ?? throw new Exception("Workspace preferences were not saved.");
     Check(restoredWorkspace.Version == expectedWorkspace.Version &&
         restoredWorkspace.Panels.SequenceEqual(expectedWorkspace.Panels) &&
-        restoredWorkspace.Window == expectedWorkspace.Window,
-        "Dock and window preferences did not persist.");
+        restoredWorkspace.Window == expectedWorkspace.Window &&
+        restoredWorkspace.Colors == expectedWorkspace.Colors,
+        "Dock, window, and color preferences did not persist.");
+    workspaceStore.Save(expectedWorkspace with { Version = 2, Colors = null });
+    Check(workspaceStore.Load()?.Version == 2,
+        "Workspace preferences saved by the previous version were not accepted.");
+    workspaceStore.Save(expectedWorkspace);
     KeyboardShortcutConfiguration shortcutDefaults = KeyboardShortcutConfiguration.CreateDefaults();
     Check(shortcutDefaults.GetBinding("tool.pencil")?.Key == Keys.B &&
         shortcutDefaults.GetBinding("tool.eraser")?.Key == Keys.E &&
@@ -779,6 +921,10 @@ try
         shortcutDefaults.GetBinding("tool.selection")?.Key == Keys.Q &&
         shortcutDefaults.GetBinding("tool.move")?.Key == Keys.V &&
         shortcutDefaults.GetBinding("color.swap")?.Key == Keys.X &&
+        shortcutDefaults.GetBinding("view.pixelGrid") ==
+            new KeyboardShortcutBinding(Keys.H, Keys.Control) &&
+        shortcutDefaults.GetBinding("layer.duplicate") ==
+            new KeyboardShortcutBinding(Keys.J, Keys.Control) &&
         shortcutDefaults.GetBinding("tool.brushSizeDecrease")?.Key == Keys.OemOpenBrackets &&
         shortcutDefaults.GetBinding("tool.brushSizeIncrease")?.Key == Keys.OemCloseBrackets,
         "The requested default tool shortcuts were not registered.");
@@ -882,6 +1028,24 @@ try
         colorPicker.DrawToBitmap(blueField, new Rectangle(0, 0, 120, 100));
         Check(redField.GetPixel(80, 20).ToArgb() != blueField.GetPixel(80, 20).ToArgb(),
             "The color field did not refresh its hue after selecting a different palette color.");
+    }
+    using (var adjustmentSource = new Bitmap(3, 1, PixelFormat.Format32bppArgb))
+    using (var preview = new Bitmap(3, 1, PixelFormat.Format32bppArgb))
+    using (var mask = new Bitmap(2, 1, PixelFormat.Format32bppArgb))
+    {
+        for (int x = 0; x < adjustmentSource.Width; x++)
+        {
+            adjustmentSource.SetPixel(x, 0, Color.Red);
+            preview.SetPixel(x, 0, Color.Red);
+        }
+        mask.SetPixel(0, 0, Color.Transparent);
+        mask.SetPixel(1, 0, Color.White);
+        LayerColorAdjustment.RenderPreview(adjustmentSource, preview, new Rectangle(1, 0, 2, 1),
+            new Rectangle(1, 0, 2, 1), mask, 120, 100, 100);
+        Check(preview.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            preview.GetPixel(1, 0).ToArgb() == Color.Red.ToArgb() &&
+            preview.GetPixel(2, 0).ToArgb() == Color.Lime.ToArgb(),
+            "The layer adjustment preview did not preserve pixels outside the active selection mask.");
     }
     using (var owner = new Form())
     {
@@ -1030,6 +1194,23 @@ try
         new PaletteStore(Path.Combine(formStateDirectory, "palette.json")),
         new WorkspacePreferencesStore(Path.Combine(formStateDirectory, "workspace.json")),
         new KeyboardShortcutStore(Path.Combine(formStateDirectory, "keyboard-shortcuts.json")));
+    using (var duplicateShortcutProject = new PixelProject("Duplicate shortcut", 4, 4))
+    using (Form1 duplicateShortcutForm = CreateTestForm())
+    {
+        duplicateShortcutProject.ActiveLayer.Image.SetPixel(1, 1, Color.Magenta);
+        duplicateShortcutForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(duplicateShortcutForm, [duplicateShortcutProject]);
+        var duplicateShortcut = new KeyEventArgs(Keys.Control | Keys.J);
+        typeof(Form1).GetMethod("OnKeyDown",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(duplicateShortcutForm, [duplicateShortcut]);
+        Check(duplicateShortcut.SuppressKeyPress && duplicateShortcutProject.Layers.Count == 2 &&
+            duplicateShortcutProject.ActiveLayer.Name == "Layer 1 copy" &&
+            duplicateShortcutProject.ActiveLayer.Image.GetPixel(1, 1).ToArgb() == Color.Magenta.ToArgb(),
+            "Ctrl+J did not duplicate the active layer.");
+    }
     using (Form1 freshInstallForm = CreateTestForm())
     {
         var freshInstallFlags = System.Reflection.BindingFlags.Instance |
@@ -1043,6 +1224,22 @@ try
         Check(openProjects.Count == 0 && recentProjects.Count == 0 && savedRecentProjects.Count == 0 &&
             !ControlsWithin(freshInstallForm).Any(control => control.GetType().Name == "EditorCanvas"),
             "A fresh install opened or displayed a project before the user created or opened one.");
+    }
+    using (var defaultColorsProject = new PixelProject("Default colors", 2, 2))
+    using (Form1 defaultColorsForm = CreateTestForm())
+    {
+        defaultColorsForm.Show();
+        typeof(Form1).GetMethod("ShowProject",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(defaultColorsForm, [defaultColorsProject]);
+        Application.DoEvents();
+        Button foregroundButton = (Button)ControlsWithin(defaultColorsForm).Single(control =>
+            control.AccessibleName == "Foreground color");
+        Button backgroundButton = (Button)ControlsWithin(defaultColorsForm).Single(control =>
+            control.AccessibleName == "Background color");
+        Check(foregroundButton.BackColor.ToArgb() == Color.Black.ToArgb() &&
+            backgroundButton.BackColor.ToArgb() == Color.White.ToArgb(),
+            "A first launch without saved colors did not start with black foreground and white background.");
     }
     using (var panProject = new PixelProject("Pan checkerboard", 2, 2))
     using (Form1 panForm = CreateTestForm())
@@ -1068,6 +1265,13 @@ try
         using var beforePan = new Bitmap(panCanvas.ClientSize.Width, panCanvas.ClientSize.Height);
         panCanvas.DrawToBitmap(beforePan, panCanvas.ClientRectangle);
         int checkerColor = beforePan.GetPixel(sampleBeforePan.X, sampleBeforePan.Y).ToArgb();
+        Point sameCheckerCellSample = new(
+            (int)Math.Floor(boundsBeforePan.Left + scaleBeforePan * 0.75f),
+            sampleBeforePan.Y);
+        int sameCellColor = beforePan.GetPixel(
+            sameCheckerCellSample.X, sameCheckerCellSample.Y).ToArgb();
+        Check(checkerColor == sameCellColor,
+            "The transparency checkerboard varied in color inside a single pixel cell.");
 
         Point panStart = new(panCanvas.ClientSize.Width / 2, panCanvas.ClientSize.Height / 2);
         const int panDeltaX = 9;
@@ -1094,6 +1298,8 @@ try
     string savedProjectPath = Path.Combine(savedRecentsDirectory, "Saved Project.zbit");
     using (var savedProject = new PixelProject("Saved Project", 2, 2))
     {
+        savedProject.AddLayer();
+        savedProject.RenameLayer("Top");
         PixelProjectFile.Save(savedProject, savedProjectPath, false);
         var savedRecentStore = new RecentProjectStore(Path.Combine(savedRecentsDirectory, "recent.json"));
         savedRecentStore.Save([RecentProjectStore.CreateEntry(savedProject)]);
@@ -1167,6 +1373,19 @@ try
         Check(ControlsWithin(recentForm).OfType<Label>()
                 .Any(label => label.Text == "No recent projects match your filter."),
             "The recent-project filter did not show an empty result state.");
+        var openProjectPath = typeof(Form1).GetMethod("OpenProjectPath",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        openProjectPath.Invoke(recentForm, [savedProjectPath]);
+        var openedProjects = (List<PixelProject>)typeof(Form1).GetField("projects",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(recentForm)!;
+        Check(openedProjects.Count == 1 &&
+            openedProjects[0].Layers.Select(layer => layer.Name).SequenceEqual(["Layer 1", "Top"]) &&
+            openedProjects[0].ActiveLayer.Name == "Top",
+            "Opening a saved project added a layer or changed its active layer.");
+        openProjectPath.Invoke(recentForm, [savedProjectPath]);
+        Check(openedProjects.Count == 1 && openedProjects[0].Layers.Count == 2,
+            "Reopening an already open project added another layer.");
     }
     using (var moveProject = new PixelProject("Move Outside Canvas", 16, 16))
     using (Form1 moveForm = CreateTestForm())
@@ -1653,15 +1872,13 @@ try
         moveProject.ActiveLayer.Image.SetPixel(7, 0, Color.Blue);
         int layerCountBeforeDelete = moveProject.Layers.Count;
         canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(5, 0, 1, 1)]);
-        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
-        canvasType.GetProperty("IsSelect", flags)!.SetValue(canvas, false);
         var deleteKey = new KeyEventArgs(Keys.Delete);
         typeof(Form1).GetMethod("OnKeyDown", flags)!.Invoke(moveForm, [deleteKey]);
         Check(moveProject.Layers.Count == layerCountBeforeDelete &&
             moveProject.ActiveLayer.Image.GetPixel(5, 0).A == 0 &&
             moveProject.ActiveLayer.Image.GetPixel(7, 0).ToArgb() == Color.Blue.ToArgb() &&
             deleteKey.SuppressKeyPress,
-            "Pressing Delete with the Move tool deleted a layer instead of only the selected pixels.");
+            "Pressing Delete with the Selection tool deleted a layer instead of only the selected pixels.");
         Control toolbarButton = ControlsWithin(moveForm).Single(control => control.AccessibleName == "New project");
         var toolbar = (ScrollableControl)toolbarButton.Parent!;
         var newCanvasButton = (Button)toolbarButton;
@@ -1719,7 +1936,7 @@ try
         foreach (string toolName in new[]
             {
                 "Pencil", "Eraser", "Fill bucket", "Eyedropper", "Zoom", "Rectangle",
-                "Ellipse", "Line", "Hand / pan", "Crop/Extend Tool"
+                "Ellipse", "Line", "Hand / pan", "Crop/Extend Tool", "Smudge tool"
             })
         {
             var toolButton = (Button)ControlsWithin(moveForm).Single(control => control.AccessibleName == toolName);
@@ -1823,12 +2040,112 @@ try
             "The Layer Down icon was not a vertical flip of the Layer Up icon.");
         var cropExtendButton = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Crop/Extend Tool");
-        Check(cropExtendButton.Parent?.Controls.Count == 12 &&
+        Check(cropExtendButton.Parent?.Controls.Count == 13 &&
             cropExtendButton.Image is Bitmap cropExtendIcon &&
             Enumerable.Range(0, cropExtendIcon.Width).SelectMany(x =>
                 Enumerable.Range(0, cropExtendIcon.Height).Select(y => cropExtendIcon.GetPixel(x, y)))
                 .Any(color => color.A > 0 && color.R > 240 && color.G > 240 && color.B > 240),
             "The Crop/Extend Tool button was not added to the tool grid with its supplied icon.");
+        cropExtendButton.PerformClick();
+        Check((bool)canvasType.GetProperty("IsCropExtend", flags)!.GetValue(canvas)! &&
+            cropExtendButton.BackColor == Color.FromArgb(45, 93, 160),
+            "Selecting the Crop/Extend Tool did not activate its distinct canvas-resize mode.");
+        var smudgeToolButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Smudge tool");
+        ((ScrollableControl)smudgeToolButton.Parent!.Parent!).ScrollControlIntoView(smudgeToolButton);
+        Application.DoEvents();
+        smudgeToolButton.PerformClick();
+        Check((bool)canvasType.GetProperty("IsSmudge", flags)!.GetValue(canvas)! &&
+            smudgeToolButton.BackColor == Color.FromArgb(45, 93, 160),
+            "Selecting the Smudge tool did not activate its brush mode.");
+        canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+        Color originalSmudgeStart = moveProject.Image.GetPixel(12, 14);
+        Color originalSmudgeEnd = moveProject.Image.GetPixel(13, 14);
+        moveProject.Image.SetPixel(12, 14, Color.Red);
+        moveProject.Image.SetPixel(13, 14, Color.Blue);
+        RectangleF smudgeCanvasBounds = (RectangleF)canvasType.GetMethod("CanvasBounds", flags)!
+            .Invoke(canvas, null)!;
+        float smudgeScale = smudgeCanvasBounds.Width / moveProject.Width;
+        Point smudgeStart = new(
+            (int)Math.Floor(smudgeCanvasBounds.Left + 12.5f * smudgeScale),
+            (int)Math.Floor(smudgeCanvasBounds.Top + 14.5f * smudgeScale));
+        Point smudgeEnd = new(
+            (int)Math.Floor(smudgeCanvasBounds.Left + 13.5f * smudgeScale),
+            smudgeStart.Y);
+        var smudgeMouseDown = canvasType.GetMethod("OnMouseDown", flags)!;
+        var smudgeMouseMove = canvasType.GetMethod("OnMouseMove", flags)!;
+        var smudgeMouseUp = canvasType.GetMethod("OnMouseUp", flags)!;
+        smudgeMouseDown.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, smudgeStart.X, smudgeStart.Y, 0)]);
+        smudgeMouseMove.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, smudgeEnd.X, smudgeEnd.Y, 0)]);
+        smudgeMouseUp.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, smudgeEnd.X, smudgeEnd.Y, 0)]);
+        Check(moveProject.Image.GetPixel(13, 14).ToArgb() != Color.Blue.ToArgb(),
+            "Dragging with the selected Smudge tool did not blend the canvas pixels.");
+        moveProject.Undo();
+        moveProject.Image.SetPixel(12, 14, originalSmudgeStart);
+        moveProject.Image.SetPixel(13, 14, originalSmudgeEnd);
+        cropExtendButton.PerformClick();
+        RectangleF cropCanvasBounds = (RectangleF)canvasType.GetMethod("CanvasBounds", flags)!
+            .Invoke(canvas, null)!;
+        int originalCanvasWidth = moveProject.Width;
+        int originalCanvasHeight = moveProject.Height;
+        float canvasScale = cropCanvasBounds.Width / originalCanvasWidth;
+        var cropResizeStart = new Point((int)Math.Round(cropCanvasBounds.Right),
+            (int)Math.Round((cropCanvasBounds.Top + cropCanvasBounds.Bottom) / 2));
+        var cropResizeEnd = new Point((int)Math.Ceiling(cropCanvasBounds.Right + canvasScale * 2.25f),
+            cropResizeStart.Y);
+        var cropMouseDown = canvasType.GetMethod("OnMouseDown", flags)!;
+        var cropMouseMove = canvasType.GetMethod("OnMouseMove", flags)!;
+        var cropMouseUp = canvasType.GetMethod("OnMouseUp", flags)!;
+        cropMouseDown.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, cropResizeStart.X, cropResizeStart.Y, 0)]);
+        cropMouseMove.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, cropResizeEnd.X, cropResizeEnd.Y, 0)]);
+        Rectangle previewCanvasBounds = (Rectangle)canvasType.GetField(
+            "canvasResizePreviewBounds", flags)!.GetValue(canvas)!;
+        Check(previewCanvasBounds.Width == originalCanvasWidth + 2 &&
+            previewCanvasBounds.Height == originalCanvasHeight,
+            "Dragging the canvas edge did not preview the requested canvas extension.");
+        cropMouseUp.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, cropResizeEnd.X, cropResizeEnd.Y, 0)]);
+        Check((bool)canvasType.GetProperty("IsResizingCanvas", flags)!.GetValue(canvas)! &&
+            moveProject.Width == originalCanvasWidth &&
+            moveProject.Height == originalCanvasHeight,
+            "Releasing the mouse committed the resize instead of leaving it ready for Enter.");
+        var acceptCanvasResize = new KeyEventArgs(Keys.Enter);
+        typeof(Form1).GetMethod("OnKeyDown", flags)!.Invoke(moveForm, [acceptCanvasResize]);
+        Check(acceptCanvasResize.SuppressKeyPress &&
+            moveProject.Width == originalCanvasWidth + 2 &&
+            moveProject.Height == originalCanvasHeight,
+            "Pressing Enter did not accept and commit the canvas resize.");
+        moveProject.Undo();
+        Check(moveProject.Width == originalCanvasWidth && moveProject.Height == originalCanvasHeight,
+            "Undo did not reverse the canvas resize.");
+        RectangleF doubleClickCanvasBounds = (RectangleF)canvasType.GetMethod("CanvasBounds", flags)!
+            .Invoke(canvas, null)!;
+        float doubleClickScale = doubleClickCanvasBounds.Width / originalCanvasWidth;
+        Point doubleClickResizeStart = new(
+            (int)Math.Round(doubleClickCanvasBounds.Right),
+            (int)Math.Round((doubleClickCanvasBounds.Top + doubleClickCanvasBounds.Bottom) / 2));
+        Point doubleClickResizeEnd = new(
+            (int)Math.Ceiling(doubleClickCanvasBounds.Right + doubleClickScale * 2.25f),
+            doubleClickResizeStart.Y);
+        cropMouseDown.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, doubleClickResizeStart.X, doubleClickResizeStart.Y, 0)]);
+        cropMouseMove.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, doubleClickResizeEnd.X, doubleClickResizeEnd.Y, 0)]);
+        cropMouseUp.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 1, doubleClickResizeEnd.X, doubleClickResizeEnd.Y, 0)]);
+        canvasType.GetMethod("OnMouseDoubleClick", flags)!.Invoke(canvas,
+            [new MouseEventArgs(MouseButtons.Left, 2, canvas.ClientSize.Width / 2,
+                canvas.ClientSize.Height / 2, 0)]);
+        Check(moveProject.Width == originalCanvasWidth + 2 &&
+            moveProject.Height == originalCanvasHeight,
+            "Double-clicking did not accept the pending canvas resize.");
+        moveProject.Undo();
+        pencilCursorButton.PerformClick();
         var handTool = (Button)ControlsWithin(moveForm).Single(control => control.AccessibleName == "Hand / pan");
         Rectangle handArtwork = OpaqueBounds(handTool.Image!);
         Check(Math.Abs((double)handArtwork.Width / handArtwork.Height - 404.0 / 512) < 0.1,
@@ -1862,6 +2179,219 @@ try
         Color paletteTestColor = Color.FromArgb(255, 13, 47, 211);
         var colorPicker = (ColorPickerControl)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Color picker");
+        colorPicker.SelectedColor = paletteTestColor;
+        var editorMenu = ControlsWithin(moveForm).OfType<MenuStrip>().Single();
+        ToolStripMenuItem editMenu = editorMenu.Items.OfType<ToolStripMenuItem>()
+            .Single(item => item.Text == "Edit");
+        var adjustLayerColorsMenuItem = editMenu.DropDownItems.OfType<ToolStripMenuItem>()
+            .Single(item => item.AccessibleName == "Adjust layer colors");
+        Check(!ControlsWithin(moveForm).Any(control => control.AccessibleName == "Adjust layer colors"),
+            "The layer adjustment command was still displayed in the color panel.");
+        var adjustedForegroundButton = (Button)ControlsWithin(moveForm).Single(control =>
+            control.AccessibleName == "Foreground color");
+        var editorCanvasForAdjustment = (Control)ControlsWithin(moveForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        Color foregroundBeforeAdjustment = adjustedForegroundButton.BackColor;
+        moveProject.ActiveLayer.Image.SetPixel(0, 0, Color.Red);
+        editorCanvasForAdjustment.GetType().GetMethod("ClearSelection", flags)!.Invoke(
+            editorCanvasForAdjustment, null);
+        var adjustmentPreviewField = editorCanvasForAdjustment.GetType().GetField(
+            "layerColorAdjustmentPreview", flags)!;
+
+        void RunLayerAdjustmentDialog(Action<Form> configure)
+        {
+            bool configured = false;
+            Exception? callbackFailure = null;
+            using var timer = new System.Windows.Forms.Timer { Interval = 30 };
+            timer.Tick += (_, _) =>
+            {
+                Form? dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(form =>
+                    form.AccessibleName == "Layer color adjustment dialog");
+                if (dialog is null) return;
+                timer.Stop();
+                configured = true;
+                try
+                {
+                    configure(dialog);
+                }
+                catch (Exception exception)
+                {
+                    callbackFailure = exception;
+                    dialog.DialogResult = DialogResult.Cancel;
+                }
+            };
+            timer.Start();
+            adjustLayerColorsMenuItem.PerformClick();
+            timer.Stop();
+            Check(configured, "Edit > Hue / Saturation did not open its adjustment dialog.");
+            if (callbackFailure is not null)
+                throw callbackFailure;
+        }
+
+        RunLayerAdjustmentDialog(dialog =>
+        {
+            var hueSlider = (TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Hue adjustment");
+            hueSlider.Value = 120;
+            Check(adjustmentPreviewField.GetValue(editorCanvasForAdjustment) is Bitmap previewedLayer &&
+                previewedLayer.GetPixel(0, 0).ToArgb() == Color.Lime.ToArgb() &&
+                moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+                adjustedForegroundButton.BackColor.ToArgb() == foregroundBeforeAdjustment.ToArgb() &&
+                ControlsWithin(dialog).OfType<Label>().Single(label =>
+                    label.AccessibleName == "Hue value").Text == "120°",
+                "The popup did not live-preview hue changes on the layer independently of drawing colors.");
+            ((Button)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Cancel layer color adjustment")).PerformClick();
+        });
+        Check(adjustmentPreviewField.GetValue(editorCanvasForAdjustment) is null &&
+            moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
+            "Cancel did not discard the popup adjustment preview.");
+
+        RunLayerAdjustmentDialog(dialog =>
+        {
+            ((TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Saturation adjustment")).Value = 50;
+            ((TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Brightness adjustment")).Value = 50;
+            Check(adjustmentPreviewField.GetValue(editorCanvasForAdjustment) is Bitmap hsbPreview &&
+                hsbPreview.GetPixel(0, 0).ToArgb() == Color.FromArgb(255, 128, 64, 64).ToArgb() &&
+                moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+                adjustedForegroundButton.BackColor.ToArgb() == foregroundBeforeAdjustment.ToArgb(),
+                "The popup saturation and brightness controls did not preview a layer-only adjustment.");
+            ((Button)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Cancel layer color adjustment")).PerformClick();
+        });
+        long revisionBeforeAdjustment = moveProject.Revision;
+        RunLayerAdjustmentDialog(dialog =>
+        {
+            ((TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Hue adjustment")).Value = 120;
+            ((Button)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Apply layer color adjustment")).PerformClick();
+        });
+        Check(moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Lime.ToArgb() &&
+            moveProject.Revision > revisionBeforeAdjustment,
+            "Applying the layer adjustment did not commit the preview as a single edit.");
+        moveProject.Undo();
+        Check(moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
+            "Undo did not restore pixels changed by the layer adjustment.");
+        moveProject.Redo();
+        Check(moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Lime.ToArgb(),
+            "Redo did not reapply pixels changed by the layer adjustment.");
+
+        ToolStripMenuItem effectsMenu = editorMenu.Items.OfType<ToolStripMenuItem>()
+            .Single(item => item.Text == "Effects");
+        ToolStripMenuItem blurEffectMenuItem = effectsMenu.DropDownItems.OfType<ToolStripMenuItem>()
+            .Single(item => item.AccessibleName == $"Layer effect: {LayerEffectKind.Blur}");
+        var effectPreviewField = editorCanvasForAdjustment.GetType().GetField(
+            "layerEffectPreview", flags)!;
+        void RunLayerEffectDialog(Action<Form> configure)
+        {
+            bool configured = false;
+            Exception? callbackFailure = null;
+            using var timer = new System.Windows.Forms.Timer { Interval = 30 };
+            timer.Tick += (_, _) =>
+            {
+                Form? dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(form =>
+                    form.AccessibleName == "Layer effect dialog: Blur");
+                if (dialog is null) return;
+                timer.Stop();
+                configured = true;
+                try
+                {
+                    configure(dialog);
+                }
+                catch (Exception exception)
+                {
+                    callbackFailure = exception;
+                    dialog.DialogResult = DialogResult.Cancel;
+                }
+            };
+            timer.Start();
+            blurEffectMenuItem.PerformClick();
+            timer.Stop();
+            Check(configured, "Effects > Blur did not open its layer effect dialog.");
+            if (callbackFailure is not null)
+                throw callbackFailure;
+        }
+
+        RunLayerEffectDialog(dialog =>
+        {
+            ((TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Effect radius")).Value = 5;
+            Check(effectPreviewField.GetValue(editorCanvasForAdjustment) is Bitmap,
+                "Changing an effect setting did not produce a live layer preview.");
+            ((Button)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Cancel layer effect")).PerformClick();
+        });
+        Check(effectPreviewField.GetValue(editorCanvasForAdjustment) is null &&
+            moveProject.ActiveLayer.Effects.Count == 0,
+            "Cancel did not discard the layer effect preview.");
+        long revisionBeforeEffect = moveProject.Revision;
+        int sourcePixelBeforeEffect = moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb();
+        RunLayerEffectDialog(dialog =>
+        {
+            ((TrackBar)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Effect radius")).Value = 1;
+            ((Button)ControlsWithin(dialog).Single(control =>
+                control.AccessibleName == "Apply layer effect")).PerformClick();
+        });
+        Check(moveProject.ActiveLayer.Effects.Any(effect => effect.Kind == LayerEffectKind.Blur) &&
+            moveProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == sourcePixelBeforeEffect &&
+            moveProject.Revision == revisionBeforeEffect + 1,
+            "Applying a layer effect was destructive or did not create one undoable edit.");
+        moveProject.Undo();
+        Check(moveProject.ActiveLayer.Effects.Count == 0,
+            "Undo did not remove the applied layer effect.");
+        moveProject.Redo();
+        moveProject.Undo();
+
+        using (var animationOptionsProject = new PixelProject("Animation export options", 8, 8))
+        {
+            animationOptionsProject.AddFrame();
+            bool configured = false;
+            Exception? callbackFailure = null;
+            using var timer = new System.Windows.Forms.Timer { Interval = 30 };
+            timer.Tick += (_, _) =>
+            {
+                Form? dialog = Application.OpenForms.Cast<Form>().FirstOrDefault(form =>
+                    form.AccessibleName == "Animation export options dialog");
+                if (dialog is null) return;
+                timer.Stop();
+                configured = true;
+                try
+                {
+                    var formatSelector = (ComboBox)ControlsWithin(dialog).Single(control =>
+                        control.AccessibleName == "Animation export format");
+                    var columnsSelector = (NumericUpDown)ControlsWithin(dialog).Single(control =>
+                        control.AccessibleName == "Sprite sheet columns");
+                    var chooseFile = (Button)ControlsWithin(dialog).Single(control =>
+                        control.AccessibleName == "Choose animation export file");
+                    Check(formatSelector.Items.Count == 2 && formatSelector.SelectedIndex == 0 &&
+                        !columnsSelector.Enabled && chooseFile.DialogResult == DialogResult.OK,
+                        "The animation export dialog did not offer working GIF and sprite-sheet options.");
+                    formatSelector.SelectedIndex = 1;
+                    Check(columnsSelector.Enabled,
+                        "Selecting sprite-sheet export did not enable the columns option.");
+                    ((Button)ControlsWithin(dialog).Single(control =>
+                        control.AccessibleName == "Cancel animation export options")).PerformClick();
+                }
+                catch (Exception exception)
+                {
+                    callbackFailure = exception;
+                    dialog.DialogResult = DialogResult.Cancel;
+                }
+            };
+            timer.Start();
+            Task exportOptionsTask = (Task)typeof(Form1).GetMethod("ExportAnimationAsync", flags)!
+                .Invoke(moveForm, [animationOptionsProject])!;
+            exportOptionsTask.GetAwaiter().GetResult();
+            timer.Stop();
+            Check(configured, "The animation export options dialog did not open.");
+            if (callbackFailure is not null)
+                throw callbackFailure;
+        }
+
         colorPicker.SelectedColor = paletteTestColor;
         var addCurrentColor = (Button)ControlsWithin(moveForm).Single(control =>
             control.AccessibleName == "Add current color to palette");
@@ -1898,6 +2428,30 @@ try
             foregroundColorButton.BackColor == previousForeground &&
             backgroundColorButton.BackColor == previousBackground,
             "The X shortcut did not swap the foreground and background colors.");
+        WorkspacePreferences savedColors = new WorkspacePreferencesStore(
+            Path.Combine(formStateDirectory, "workspace.json")).Load()
+            ?? throw new Exception("The color preferences were not saved.");
+        Check(savedColors.Colors == new WorkspaceColorPreferences(
+                paletteTestColor.ToArgb(), Color.White.ToArgb()),
+            "The foreground and background colors were not persisted after changing or swapping them.");
+        typeof(Form1).GetMethod("SaveWorkspacePreferences",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .Invoke(moveForm, [new WorkspacePreferences(3, savedColors.Panels), false]);
+        WorkspacePreferences afterLayoutSave = new WorkspacePreferencesStore(
+            Path.Combine(formStateDirectory, "workspace.json")).Load()
+            ?? throw new Exception("Workspace preferences were not saved after a layout update.");
+        Check(afterLayoutSave.Colors == savedColors.Colors,
+            "Saving layout preferences discarded the foreground and background colors.");
+        using Form1 restoredColorForm = CreateTestForm();
+        var restoredForeground = (Color)typeof(Form1).GetField("foregroundColor",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(restoredColorForm)!;
+        var restoredBackground = (Color)typeof(Form1).GetField("backgroundColor",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(restoredColorForm)!;
+        Check(restoredForeground.ToArgb() == paletteTestColor.ToArgb() &&
+            restoredBackground.ToArgb() == Color.White.ToArgb(),
+            "A new application session did not restore the saved foreground and background colors.");
     }
     using (var overlapMoveProject = new PixelProject("Floating selection overlap", 4, 1))
     using (Form1 overlapMoveForm = CreateTestForm())
@@ -2534,22 +3088,46 @@ try
             !layerRowsViewport.HorizontalScroll.Visible,
             "The Preview zoom controls and Layers panel were not laid out without horizontal scrolling.");
         Control artworkPreview = controls.Single(control => control.AccessibleName == "Artwork preview");
+        Button previewZoomOutButton = (Button)controls.Single(control =>
+            control.AccessibleName == "Zoom out preview");
+        Button previewZoomInButton = (Button)controls.Single(control =>
+            control.AccessibleName == "Zoom in preview");
+        using Bitmap expectedPreviewZoomOutSource =
+            (Bitmap)loadAlignmentIcon.Invoke(null, ["zoom-out"])!;
+        using Bitmap expectedPreviewZoomInSource =
+            (Bitmap)loadAlignmentIcon.Invoke(null, ["zoom-in"])!;
+        Bitmap ResizePreviewIcon(Bitmap source)
+        {
+            var resized = new Bitmap(20, 20, PixelFormat.Format32bppArgb);
+            using Graphics graphics = Graphics.FromImage(resized);
+            graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            graphics.DrawImage(source, new Rectangle(0, 0, 20, 20),
+                new Rectangle(0, 0, source.Width, source.Height), GraphicsUnit.Pixel);
+            return resized;
+        }
+        using Bitmap expectedPreviewZoomOutIcon = ResizePreviewIcon(expectedPreviewZoomOutSource);
+        using Bitmap expectedPreviewZoomInIcon = ResizePreviewIcon(expectedPreviewZoomInSource);
+        Check(previewZoomOutButton.Text.Length == 0 &&
+            MatchesIcon(previewZoomOutButton.Image, expectedPreviewZoomOutIcon) &&
+            previewZoomInButton.Text.Length == 0 &&
+            MatchesIcon(previewZoomInButton.Image, expectedPreviewZoomInIcon),
+            "The Preview zoom buttons do not display the matching zoom-in and zoom-out icons.");
         var previewFlags = System.Reflection.BindingFlags.Instance |
             System.Reflection.BindingFlags.NonPublic;
         var previewBoundsMethod = artworkPreview.GetType().GetMethod("CanvasBounds", previewFlags)!;
         RectangleF PreviewBounds() => (RectangleF)previewBoundsMethod.Invoke(artworkPreview, null)!;
         RectangleF fittedPreviewBounds = PreviewBounds();
-        ((Button)controls.Single(control => control.AccessibleName == "Zoom in preview")).PerformClick();
+        previewZoomInButton.PerformClick();
         RectangleF enlargedPreviewBounds = PreviewBounds();
         Check(enlargedPreviewBounds.Width > fittedPreviewBounds.Width &&
             controls.Single(control => control.AccessibleName == "Preview zoom percentage").Text == "125%",
             "The Preview zoom-in control did not enlarge the artwork or update its zoom percentage.");
-        ((Button)controls.Single(control => control.AccessibleName == "Zoom out preview")).PerformClick();
+        previewZoomOutButton.PerformClick();
         RectangleF reducedPreviewBounds = PreviewBounds();
         Check(Math.Abs(reducedPreviewBounds.Width - fittedPreviewBounds.Width) < 0.1f &&
             Math.Abs(reducedPreviewBounds.Height - fittedPreviewBounds.Height) < 0.1f,
             "The Preview zoom-out control did not restore the previous zoom.");
-        ((Button)controls.Single(control => control.AccessibleName == "Zoom in preview")).PerformClick();
+        previewZoomInButton.PerformClick();
         ((Button)controls.Single(control => control.AccessibleName == "Fit preview")).PerformClick();
         RectangleF resetPreviewBounds = PreviewBounds();
         Check(Math.Abs(resetPreviewBounds.Width - fittedPreviewBounds.Width) < 0.1f &&
@@ -2741,22 +3319,30 @@ try
         Control canvas = ControlsWithin(deleteForm).Single(control => control.GetType().Name == "EditorCanvas");
         Type canvasType = canvas.GetType();
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
-        canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(0, 0, 1, 1)]);
+        canvasType.GetProperty("IsSelect", flags)!.SetValue(canvas, true);
         var deleteKeyDown = typeof(Form1).GetMethod("OnKeyDown", flags)!;
+        var deleteWithoutSelectionKey = new KeyEventArgs(Keys.Delete);
+        deleteKeyDown.Invoke(deleteForm, [deleteWithoutSelectionKey]);
+        Check(!deleteWithoutSelectionKey.SuppressKeyPress && deleteProject.Layers.Count == 2 &&
+            deleteProject.ActiveLayer == topLayer,
+            "Delete with the Selection tool removed a layer when no pixel region was selected.");
+        canvasType.GetMethod("SetSelection", flags)!.Invoke(canvas, [new Rectangle(0, 0, 1, 1)]);
         var deleteKey = new KeyEventArgs(Keys.Delete);
         deleteKeyDown.Invoke(deleteForm, [deleteKey]);
         Check(deleteKey.SuppressKeyPress && deleteProject.Layers.Count == 2 &&
             deleteProject.ActiveLayer == topLayer && topLayer.Image.GetPixel(0, 0).A == 0 &&
             canvasType.GetProperty("Selection", flags)!.GetValue(canvas) is Rectangle deletedArea &&
             deletedArea == new Rectangle(0, 0, 1, 1),
-            "Delete with the Move tool did not remove only the selected pixels.");
-        canvasType.GetMethod("ClearSelection", flags)!.Invoke(canvas, null);
+            "Delete with the Selection tool did not remove only the selected pixels.");
+        canvasType.GetProperty("IsSelect", flags)!.SetValue(canvas, false);
+        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, true);
         var deleteLayerKey = new KeyEventArgs(Keys.Delete);
         deleteKeyDown.Invoke(deleteForm, [deleteLayerKey]);
         Check(deleteLayerKey.SuppressKeyPress && deleteProject.Layers.Count == 1 &&
-            deleteProject.ActiveLayer == firstLayer,
-            "Delete with the Move tool did not remove the selected layer.");
+            deleteProject.ActiveLayer == firstLayer && !deleteProject.Layers.Contains(topLayer),
+            "Delete with the Move tool did not remove the selected layer despite an active pixel selection.");
+        canvasType.GetProperty("IsMove", flags)!.SetValue(canvas, false);
+        canvasType.GetProperty("IsPencil", flags)!.SetValue(canvas, true);
         var deleteLastLayerKey = new KeyEventArgs(Keys.Delete);
         deleteKeyDown.Invoke(deleteForm, [deleteLastLayerKey]);
         Check(deleteLastLayerKey.SuppressKeyPress && deleteProject.Layers.Count == 1 &&
@@ -2815,6 +3401,108 @@ try
             "The Layers panel Delete button did not delete all selected layers.");
     }
 
+    using (Form1 tabForm = CreateTestForm())
+    {
+        var tabFormFlags = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic;
+        var openProjects = (List<PixelProject>)typeof(Form1).GetField("projects", tabFormFlags)!
+            .GetValue(tabForm)!;
+        var firstProject = new PixelProject("First canvas", 4, 4);
+        var secondProject = new PixelProject("Second canvas", 4, 4);
+        firstProject.ActiveLayer.Image.SetPixel(0, 0, Color.Red);
+        secondProject.ActiveLayer.Image.SetPixel(1, 0, Color.Blue);
+        openProjects.AddRange([firstProject, secondProject]);
+        tabForm.Show();
+        typeof(Form1).GetMethod("ShowProject", tabFormFlags)!.Invoke(tabForm, [firstProject]);
+        Application.DoEvents();
+
+        var tabs = (FlowLayoutPanel)ControlsWithin(tabForm).Single(control =>
+            control.AccessibleName == "Open project tabs");
+        Button FindProjectTabButton(string accessibleName) =>
+            ControlsWithin(tabForm).OfType<Button>().Single(button =>
+                button.AccessibleName == accessibleName);
+        void CancelUnsavedClose(string closeButtonName)
+        {
+            using var cancelPrompt = new System.Windows.Forms.Timer { Interval = 25 };
+            cancelPrompt.Tick += (_, _) =>
+            {
+                IntPtr unsavedPrompt = FindWindow(null, "Unsaved Project");
+                if (unsavedPrompt != IntPtr.Zero)
+                    PostMessage(unsavedPrompt, 0x0111, (IntPtr)2, IntPtr.Zero);
+            };
+            cancelPrompt.Start();
+            FindProjectTabButton(closeButtonName).PerformClick();
+            cancelPrompt.Stop();
+        }
+        Check(ControlsWithin(tabs).OfType<Button>().Count() == 4 &&
+            ControlsWithin(tabs).OfType<Button>().Any(button =>
+                button.AccessibleName == "Project tab: First canvas" &&
+                button.AccessibleDescription == "Active project tab") &&
+            ControlsWithin(tabs).OfType<Button>().Any(button =>
+                button.AccessibleName == "Project tab: Second canvas") &&
+            ControlsWithin(tabs).OfType<Button>().Any(button =>
+                button.AccessibleName == "Close project tab: First canvas") &&
+            ControlsWithin(tabs).OfType<Button>().Any(button =>
+                button.AccessibleName == "Close project tab: Second canvas"),
+            "The editor did not show a project tab and close button for every open project.");
+        Button firstCloseButton = FindProjectTabButton("Close project tab: First canvas");
+        Check(firstCloseButton.Image is Bitmap closeIcon &&
+            closeIcon.Size == new Size(20, 20) &&
+            closeIcon.GetPixel(10, 10).A > 0 &&
+            closeIcon.GetPixel(10, 10).R > 200 &&
+            firstCloseButton.Parent is Panel closeButtonTab &&
+            closeButtonTab.ClientRectangle.Contains(firstCloseButton.Bounds) &&
+            firstCloseButton.BackColor == closeButtonTab.BackColor &&
+            firstCloseButton.FlatAppearance.BorderSize == 0,
+            "The project-tab close icon was not shown as a 20x20 icon inside the tab.");
+        FindProjectTabButton("Project tab: Second canvas").PerformClick();
+        Application.DoEvents();
+        Control activeCanvas = ControlsWithin(tabForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        Check(activeCanvas.GetType().GetField("Project", tabFormFlags)!.GetValue(activeCanvas) ==
+            secondProject && secondProject.ActiveLayer.Image.GetPixel(1, 0).ToArgb() == Color.Blue.ToArgb(),
+            "Selecting a project tab did not switch to that project's canvas.");
+        FindProjectTabButton("Project tab: First canvas").PerformClick();
+        Application.DoEvents();
+        activeCanvas = ControlsWithin(tabForm).Single(control =>
+            control.GetType().Name == "EditorCanvas");
+        Check(activeCanvas.GetType().GetField("Project", tabFormFlags)!.GetValue(activeCanvas) ==
+            firstProject && firstProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb(),
+            "Switching back to a project tab did not preserve its canvas contents.");
+        firstProject.RenameLayer("Transferred layer");
+        firstProject.SetLayerOpacity(128);
+        firstProject.SetLayerLocked(true);
+        firstProject.MarkSaved("first-tab.zbit");
+        var copyLayerShortcut = new KeyEventArgs(Keys.Control | Keys.C);
+        typeof(Form1).GetMethod("OnKeyDown", tabFormFlags)!.Invoke(tabForm, [copyLayerShortcut]);
+        Check(copyLayerShortcut.SuppressKeyPress, "Ctrl+C did not copy the active layer.");
+        FindProjectTabButton("Project tab: Second canvas").PerformClick();
+        Application.DoEvents();
+        var pasteLayerShortcut = new KeyEventArgs(Keys.Control | Keys.V);
+        typeof(Form1).GetMethod("OnKeyDown", tabFormFlags)!.Invoke(tabForm, [pasteLayerShortcut]);
+        Check(pasteLayerShortcut.SuppressKeyPress && secondProject.Layers.Count == 2 &&
+            secondProject.ActiveLayer.Name == "Transferred layer" &&
+            secondProject.ActiveLayer.Image.GetPixel(0, 0).ToArgb() == Color.Red.ToArgb() &&
+            secondProject.ActiveLayer.Opacity == 128 && secondProject.ActiveLayer.Locked,
+            "Ctrl+V did not paste the copied layer and its properties into the active project.");
+
+        FindProjectTabButton("Close project tab: First canvas").PerformClick();
+        Application.DoEvents();
+        Check(!openProjects.Contains(firstProject) && openProjects.Contains(secondProject) &&
+            ControlsWithin(tabForm).OfType<Button>().Any(button =>
+                button.AccessibleName == "Close project tab: Second canvas"),
+            "The close button did not close the selected project tab.");
+        CancelUnsavedClose("Close project tab: Second canvas");
+        Check(openProjects.Contains(secondProject),
+            "Cancelling the unsaved-project prompt closed the project tab.");
+        secondProject.MarkSaved("second-tab.zbit");
+        FindProjectTabButton("Close project tab: Second canvas").PerformClick();
+        Application.DoEvents();
+        Check(openProjects.Count == 0 &&
+            !ControlsWithin(tabForm).Any(control => control.AccessibleName == "Open project tabs"),
+            "Closing the final project tab did not return to the project menu.");
+    }
+
     using (var editorProject = new PixelProject("Layout", 32, 32))
     {
         for (int index = 0; index < 7; index++) editorProject.AddFrame();
@@ -2833,6 +3521,26 @@ try
                 control.AccessibleName == "Pixel grid overlay");
             Check(pixelGridToggle.Checked,
                 "The pixel grid checkbox was not enabled by default on the top toolbar.");
+            var editorCanvas = ControlsWithin(editor).Single(control =>
+                control.GetType().Name == "EditorCanvas");
+            var editorCanvasType = editorCanvas.GetType();
+            var pixelGridShortcut = new KeyEventArgs(Keys.Control | Keys.H);
+            typeof(Form1).GetMethod("OnKeyDown",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(editor, [pixelGridShortcut]);
+            Check(pixelGridShortcut.SuppressKeyPress && !pixelGridToggle.Checked &&
+                !(bool)editorCanvasType.GetProperty("ShowPixelGrid",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .GetValue(editorCanvas)!,
+                "Ctrl+H did not turn the pixel grid off.");
+            typeof(Form1).GetMethod("OnKeyDown",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .Invoke(editor, [new KeyEventArgs(Keys.Control | Keys.H)]);
+            Check(pixelGridToggle.Checked &&
+                (bool)editorCanvasType.GetProperty("ShowPixelGrid",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .GetValue(editorCanvas)!,
+                "Ctrl+H did not turn the pixel grid back on.");
             var toolbar = (ScrollableControl)toolbarButton.Parent!;
             var animationControls = (ScrollableControl)ControlsWithin(editor)
                 .Single(control => control.AccessibleName == "Animation controls");
@@ -3616,6 +4324,7 @@ finally
     if (File.Exists(version2Path)) File.Delete(version2Path);
     if (File.Exists(version3Path)) File.Delete(version3Path);
     if (File.Exists(version4Path)) File.Delete(version4Path);
+    if (File.Exists(effectsPath)) File.Delete(effectsPath);
     if (File.Exists(animationPath)) File.Delete(animationPath);
     if (File.Exists(idleFramePngPath)) File.Delete(idleFramePngPath);
     if (File.Exists(idleCopyFramePngPath)) File.Delete(idleCopyFramePngPath);

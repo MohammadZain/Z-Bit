@@ -14,6 +14,61 @@ namespace Zainypix;
 
 public partial class Form1 : Form
 {
+    private sealed class LayerClipboard(PixelLayer layer) : IDisposable
+    {
+        internal Bitmap Image { get; } = layer.Image.Clone(
+            new Rectangle(0, 0, layer.Image.Width, layer.Image.Height), PixelFormat.Format32bppArgb);
+        internal string Name { get; } = layer.Name;
+        internal bool Visible { get; } = layer.Visible;
+        internal bool Locked { get; } = layer.Locked;
+        internal byte Opacity { get; } = layer.Opacity;
+        internal List<LayerEffect> Effects { get; } = layer.Effects.ToList();
+
+        public void Dispose() => Image.Dispose();
+    }
+
+    private sealed class LayerAdjustmentPreview : IDisposable
+    {
+        internal LayerAdjustmentPreview(PixelLayer layer, Rectangle area, Rectangle? selection, Bitmap? selectionMask)
+        {
+            Layer = layer;
+            Area = area;
+            Selection = selection;
+            Original = layer.Image.Clone(
+                new Rectangle(0, 0, layer.Image.Width, layer.Image.Height), PixelFormat.Format32bppArgb);
+            Bitmap? preview = null;
+            Bitmap? mask = null;
+            try
+            {
+                preview = (Bitmap)Original.Clone();
+                mask = selectionMask is null ? null : (Bitmap)selectionMask.Clone();
+                Preview = preview;
+                SelectionMask = mask;
+            }
+            catch
+            {
+                preview?.Dispose();
+                mask?.Dispose();
+                Original.Dispose();
+                throw;
+            }
+        }
+
+        internal PixelLayer Layer { get; }
+        internal Rectangle Area { get; }
+        internal Rectangle? Selection { get; }
+        internal Bitmap Original { get; }
+        internal Bitmap Preview { get; }
+        internal Bitmap? SelectionMask { get; }
+
+        public void Dispose()
+        {
+            Preview.Dispose();
+            Original.Dispose();
+            SelectionMask?.Dispose();
+        }
+    }
+
     private static readonly Color PanelColor = Color.FromArgb(45, 45, 61);
     private static readonly Color ButtonColor = Color.FromArgb(39, 39, 53);
     private static readonly string[] BuiltInPaletteNames =
@@ -23,6 +78,8 @@ public partial class Form1 : Form
     private readonly Dictionary<Button, DisabledButtonIconState> disabledButtonIcons = [];
     private readonly List<PixelProject> projects = [];
     private readonly List<PixelProject> recentProjects = [];
+    private LayerClipboard? layerClipboard;
+    private bool layerClipboardActive;
     private readonly List<RecentProjectEntry> savedRecentProjects = [];
     private readonly RecentProjectStore recentStore;
     private readonly RecoveryStore recoveryStore;
@@ -39,6 +96,8 @@ public partial class Form1 : Form
     private readonly Dictionary<PixelProject, Guid> recoveryIds = [];
     private readonly HashSet<PixelProject> autosaveFailures = [];
     private WorkspacePreferences? workspacePreferences;
+    private Color foregroundColor = Color.Black;
+    private Color backgroundColor = Color.White;
     private bool recentStoreAvailable = true;
     private bool recoveryStoreAvailable = true;
     private bool paletteStoreAvailable = true;
@@ -47,8 +106,8 @@ public partial class Form1 : Form
     private bool startupUpdateCheckStarted;
     private Func<bool, Task>? updateCheckAction;
     private EditorCanvas? activeCanvas;
+    private PixelProject? activeProject;
     private WorkspaceDockManager? activeDockManager;
-    private int nextProjectNumber = 1;
     private Rectangle lastNormalBounds;
     private bool lastWindowMaximized;
 
@@ -127,6 +186,7 @@ public partial class Form1 : Form
             {
                 project.Dispose();
             }
+            layerClipboard?.Dispose();
         };
         FormClosing += ConfirmClose;
         Shown += async (_, _) =>
@@ -175,6 +235,11 @@ public partial class Form1 : Form
         try
         {
             workspacePreferences = workspacePreferencesStore.Load();
+            if (workspacePreferences?.Colors is WorkspaceColorPreferences colors)
+            {
+                foregroundColor = Color.FromArgb(colors.ForegroundArgb);
+                backgroundColor = Color.FromArgb(colors.BackgroundArgb);
+            }
         }
         catch (Exception exception) when (IsProjectFileError(exception))
         {
@@ -191,6 +256,7 @@ public partial class Form1 : Form
                 lastShortcutBackupDirectory = shortcuts.LastBackupDirectory;
             }
         }
+
         catch (Exception exception) when (IsProjectFileError(exception))
         {
             MessageBox.Show(this, $"Could not load keyboard shortcuts. The default shortcuts will be used:\n{exception.Message}",
@@ -263,13 +329,14 @@ public partial class Form1 : Form
 
     private void SaveWindowPreferences()
     {
-        var preferences = workspacePreferences ?? new WorkspacePreferences(1, []);
+        var preferences = workspacePreferences ?? new WorkspacePreferences(3, []);
         SaveWorkspacePreferences(preferences with { Window = new WindowPreference(lastNormalBounds, lastWindowMaximized) },
             userInitiated: false);
     }
 
     private void ShowMainMenu()
     {
+        activeProject = null;
         ClearScreen();
 
         var sidebarPadding = new Padding(16, 20, 16, 16);
@@ -801,7 +868,7 @@ public partial class Form1 : Form
         layout.SetColumnSpan(nameLabel, 2);
         var name = new TextBox
         {
-            Text = $"Project {nextProjectNumber}",
+            Text = "Untitled",
             MaxLength = 100,
             Dock = DockStyle.Fill,
             BackColor = ButtonColor,
@@ -831,13 +898,21 @@ public partial class Form1 : Form
         layout.Controls.Add(new Label { Text = "Height (pixels)", AutoSize = true, Margin = new Padding(3, 0, 3, 6) }, 1, 4);
         var width = new NumericUpDown
         {
-            Minimum = 1, Maximum = 4096, Value = 32, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor
+            Minimum = 1,
+            Maximum = 4096,
+            Value = 32,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
         };
         var height = new NumericUpDown
         {
-            Minimum = 1, Maximum = 4096, Value = 32, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor
+            Minimum = 1,
+            Maximum = 4096,
+            Value = 32,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
         };
         layout.Controls.Add(width, 0, 5);
         layout.Controls.Add(height, 1, 5);
@@ -879,8 +954,11 @@ public partial class Form1 : Form
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 6)!, 2);
         var mode = new ComboBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 0, 3, 10)
         };
         mode.Items.AddRange(["Standard", "Isometric"]);
         mode.SelectedIndex = 0;
@@ -929,7 +1007,6 @@ public partial class Form1 : Form
                 TileHeight = (int)tileHeight.Value
             };
             var project = PixelProject.CreateNew(name.Text.Trim(), (int)width.Value, (int)height.Value, settings);
-            nextProjectNumber++;
             projects.Add(project);
             recentProjects.Add(project);
             ShowProject(project);
@@ -967,8 +1044,11 @@ public partial class Form1 : Form
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 0)!, 2);
         var mode = new ComboBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 0, 3, 10)
         };
         mode.Items.AddRange(["Standard", "Isometric"]);
         mode.SelectedIndex = current.Mode == ProjectGridMode.Isometric ? 1 : 0;
@@ -976,8 +1056,12 @@ public partial class Form1 : Form
         layout.SetColumnSpan(mode, 2);
         NumericUpDown Number(int min, int max, int value) => new()
         {
-            Minimum = min, Maximum = max, Value = value, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor
+            Minimum = min,
+            Maximum = max,
+            Value = value,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
         };
         var tileWidth = Number(1, 4096, current.TileWidth);
         var tileHeight = Number(1, 4096, current.TileHeight);
@@ -985,8 +1069,11 @@ public partial class Form1 : Form
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 2)!, 2);
         var tilePreset = new ComboBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor, Margin = new Padding(3, 0, 3, 10)
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor,
+            Margin = new Padding(3, 0, 3, 10)
         };
         tilePreset.Items.AddRange(["Custom", "64 x 32", "128 x 64", "96 x 48"]);
         tilePreset.SelectedIndex = 0;
@@ -1024,8 +1111,8 @@ public partial class Form1 : Form
         layout.Controls.Add(tileHeight, 1, 5);
         layout.Controls.Add(new Label { Text = "Grid origin X", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 0, 6);
         layout.Controls.Add(new Label { Text = "Grid origin Y", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 1, 6);
-        var originX = Number(-8192, 8192, current.Origin.X);
-        var originY = Number(-8192, 8192, current.Origin.Y);
+        var originX = Number(-16384, 16384, current.Origin.X);
+        var originY = Number(-16384, 16384, current.Origin.Y);
         layout.Controls.Add(originX, 0, 7);
         layout.Controls.Add(originY, 1, 7);
         layout.Controls.Add(new Label { Text = "Horizontal divisions", AutoSize = true, Margin = new Padding(3, 8, 3, 5) }, 0, 8);
@@ -1036,7 +1123,8 @@ public partial class Form1 : Form
         layout.Controls.Add(verticalDivisions, 1, 9);
         var equalDivisions = new CheckBox
         {
-            Text = "Equal divisions", AutoSize = true,
+            Text = "Equal divisions",
+            AutoSize = true,
             Checked = current.HorizontalDivisions == current.VerticalDivisions,
             Margin = new Padding(3, 7, 3, 3)
         };
@@ -1056,7 +1144,9 @@ public partial class Form1 : Form
         layout.SetColumnSpan(visible, 2);
         var showSubdivisions = new CheckBox
         {
-            Text = "Show subdivisions", AutoSize = true, Checked = current.ShowSubdivisions,
+            Text = "Show subdivisions",
+            AutoSize = true,
+            Checked = current.ShowSubdivisions,
             Margin = new Padding(3, 5, 3, 3)
         };
         layout.Controls.Add(showSubdivisions, 0, 12);
@@ -1068,8 +1158,10 @@ public partial class Form1 : Form
         layout.SetColumnSpan(layout.GetControlFromPosition(0, 14)!, 2);
         var snapMode = new ComboBox
         {
-            DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill,
-            BackColor = ButtonColor, ForeColor = ForeColor
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Dock = DockStyle.Fill,
+            BackColor = ButtonColor,
+            ForeColor = ForeColor
         };
         snapMode.Items.AddRange(["Off", "Pixel", "Tile", "Subdivision"]);
         snapMode.SelectedIndex = (int)current.SnapMode;
@@ -1162,8 +1254,14 @@ public partial class Form1 : Form
 
     private void ShowProject(PixelProject project)
     {
+        activeProject = project;
         ClearScreen();
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+        LayerAdjustmentPreview? layerAdjustmentPreview = null;
+        ToolStripMenuItem? hueSaturationMenuItem = null;
+        var effectMenuItems = new Dictionary<LayerEffectKind, ToolStripMenuItem>();
+        ToolStripMenuItem? clearLayerEffectsMenuItem = null;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -1174,7 +1272,91 @@ public partial class Form1 : Form
             ForeColor = ForeColor,
             Renderer = new ToolStripProfessionalRenderer(new EditorMenuColorTable())
         };
-        layout.Controls.Add(menuStrip, 0, 0);
+        var projectTabs = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            WrapContents = false,
+            AutoScroll = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            BackColor = PanelColor,
+            Padding = new Padding(5, 2, 5, 2),
+            AccessibleName = "Open project tabs"
+        };
+        var tabButtons = new Dictionary<PixelProject, Button>();
+        PixelProject[] openProjects = projects.Append(project).Distinct().ToArray();
+        void UpdateProjectTabs()
+        {
+            foreach (var (openProject, tabButton) in tabButtons)
+                tabButton.Text = openProject.Name + (openProject.IsDirty ? " *" : "");
+        }
+        foreach (PixelProject openProject in openProjects)
+        {
+            bool isActive = ReferenceEquals(openProject, project);
+            var tab = new Panel
+            {
+                Size = new Size(180, 28),
+                Margin = new Padding(2, 0, 2, 0),
+                BackColor = isActive ? Color.FromArgb(61, 61, 82) : ButtonColor
+            };
+            var tabButton = CreateButton("");
+            tabButton.Location = Point.Empty;
+            tabButton.Size = new Size(152, 28);
+            tabButton.Margin = Padding.Empty;
+            tabButton.AccessibleName = $"Project tab: {openProject.Name}";
+            tabButton.AccessibleDescription = isActive
+                ? "Active project tab"
+                : $"Switch to {openProject.Name}";
+            tabButton.BackColor = isActive ? Color.FromArgb(61, 61, 82) : ButtonColor;
+            tabButton.FlatAppearance.BorderColor = isActive
+                ? Color.FromArgb(54, 117, 204)
+                : Color.FromArgb(75, 75, 92);
+            tabButton.FlatAppearance.BorderSize = 1;
+            tabButton.Click += (_, _) =>
+            {
+                if (layerAdjustmentPreview is not null)
+                {
+                    MessageBox.Show(this, "Apply or cancel the layer adjustment before switching projects.",
+                        "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                if (!ReferenceEquals(openProject, project))
+                    ShowProject(openProject);
+            };
+            var closeTabButton = CreateButton("×");
+            closeTabButton.Size = new Size(24, 24);
+            closeTabButton.Location = new Point(152, 0);
+            closeTabButton.Margin = Padding.Empty;
+            closeTabButton.Text = "";
+            closeTabButton.Image = LoadToolbarImage("close");
+            closeTabButton.ImageAlign = ContentAlignment.MiddleCenter;
+            closeTabButton.BackColor = tab.BackColor;
+            closeTabButton.FlatAppearance.BorderSize = 0;
+            closeTabButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(78, 78, 101);
+            closeTabButton.FlatAppearance.MouseDownBackColor = Color.FromArgb(48, 48, 64);
+            closeTabButton.AccessibleName = $"Close project tab: {openProject.Name}";
+            closeTabButton.AccessibleDescription = $"Close {openProject.Name}";
+            closeTabButton.Disposed += (_, _) => closeTabButton.Image?.Dispose();
+            closeTabButton.Click += (_, _) =>
+            {
+                if (layerAdjustmentPreview is not null)
+                {
+                    MessageBox.Show(this, "Apply or cancel the layer adjustment before closing a project.",
+                        "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                CloseProject(openProject);
+            };
+            tab.Controls.Add(tabButton);
+            tab.Controls.Add(closeTabButton);
+            tabButtons.Add(openProject, tabButton);
+            projectTabs.Controls.Add(tab);
+            EventHandler projectChanged = (_, _) => UpdateProjectTabs();
+            openProject.Changed += projectChanged;
+            layout.Disposed += (_, _) => openProject.Changed -= projectChanged;
+        }
+        UpdateProjectTabs();
+        layout.Controls.Add(projectTabs, 0, 0);
+        layout.Controls.Add(menuStrip, 0, 1);
 
         var header = new FlowLayoutPanel
         {
@@ -1282,7 +1464,7 @@ public partial class Form1 : Form
         {
             button.AutoSize = true;
         }
-        layout.Controls.Add(header, 0, 1);
+        layout.Controls.Add(header, 0, 2);
 
         var workspace = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2 };
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 230));
@@ -1291,7 +1473,7 @@ public partial class Form1 : Form
         workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
         workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         workspace.RowStyles.Add(new RowStyle(SizeType.Absolute, 225));
-        layout.Controls.Add(workspace, 0, 2);
+        layout.Controls.Add(workspace, 0, 3);
 
         Control SectionHeader(string title, int width)
         {
@@ -1334,6 +1516,11 @@ public partial class Form1 : Form
         var move = CreateButton("Move");
         var hand = CreateButton("Hand");
         var cropExtend = CreateButton("Crop/Extend Tool");
+        cropExtend.AccessibleDescription = "Drag a canvas edge or corner to crop or extend the canvas.";
+        toolTip.SetToolTip(cropExtend, cropExtend.AccessibleDescription);
+        var smudge = CreateButton("Smudge tool");
+        smudge.AccessibleDescription = "Drag over pixels to blend and smear their colors.";
+        toolTip.SetToolTip(smudge, smudge.AccessibleDescription);
         var copy = CreateButton("Copy");
         var paste = CreateButton("Paste");
         var deselect = CreateButton("Deselect");
@@ -1342,16 +1529,16 @@ public partial class Form1 : Form
         var redoButton = CreateButton("Redo");
         var toolGrid = new TableLayoutPanel
         {
-            Size = new Size(190, 118),
+            Size = new Size(190, 158),
             ColumnCount = 4,
-            RowCount = 3,
+            RowCount = 4,
             BackColor = PanelColor,
             Margin = new Padding(0, 0, 0, 4)
         };
         for (int column = 0; column < 4; column++)
             toolGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        for (int row = 0; row < 3; row++)
-            toolGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+        for (int row = 0; row < 4; row++)
+            toolGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 25));
         var primaryTools = new (Button Button, string Name, string Icon)[]
         {
             (move, "Move", "move"),
@@ -1365,7 +1552,8 @@ public partial class Form1 : Form
             (ellipse, "Ellipse", "ellipse"),
             (line, "Line", "line"),
             (hand, "Hand / pan", "hand"),
-            (cropExtend, "Crop/Extend Tool", "crop-extend")
+            (cropExtend, "Crop/Extend Tool", "crop-extend"),
+            (smudge, "Smudge tool", "smudge")
         };
         for (int index = 0; index < primaryTools.Length; index++)
         {
@@ -1506,6 +1694,18 @@ public partial class Form1 : Form
             Margin = new Padding(0, 0, 0, 5)
         };
         tools.Controls.Add(colorPicker);
+
+        TrackBar CreateColorSlider(string accessibleName, int minimum, int maximum, int value) => new()
+        {
+            Minimum = minimum,
+            Maximum = maximum,
+            Value = value,
+            TickStyle = TickStyle.None,
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            AccessibleName = accessibleName
+        };
         var colorTargets = new FlowLayoutPanel
         {
             Size = new Size(106, 32),
@@ -1583,7 +1783,13 @@ public partial class Form1 : Form
         viewport.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         viewport.RowStyles.Add(new RowStyle(SizeType.Absolute, SystemInformation.HorizontalScrollBarHeight));
         workspace.Controls.Add(viewport, 1, 0);
-        canvas = new EditorCanvas(project) { Dock = DockStyle.Fill, BackColor = BackColor, Margin = Padding.Empty };
+        canvas = new EditorCanvas(project)
+        {
+            Dock = DockStyle.Fill,
+            BackColor = BackColor,
+            Margin = Padding.Empty,
+            DrawingColor = foregroundColor
+        };
         void UpdateBrushSizeLabel() => brushSizeLabel.Text = $"Brush: {canvas.BrushSize} px";
         bool autoSelectPreference = autoSelect.Checked;
         bool syncingAutoSelect = false;
@@ -1727,10 +1933,12 @@ public partial class Form1 : Form
         previewZoomOut.Size = new Size(29, 26);
         previewZoomOut.Margin = new Padding(1);
         previewZoomOut.AccessibleName = "Zoom out preview";
+        SetToolbarIcon(previewZoomOut, "zoom-out", 20);
         var previewZoomIn = CreateButton("+");
         previewZoomIn.Size = new Size(29, 26);
         previewZoomIn.Margin = new Padding(1);
         previewZoomIn.AccessibleName = "Zoom in preview";
+        SetToolbarIcon(previewZoomIn, "zoom-in", 20);
         var previewZoomLabel = new Label
         {
             Size = new Size(46, 26),
@@ -2250,6 +2458,10 @@ public partial class Form1 : Form
         activeDockManager = dockManager;
         layout.Disposed += (_, _) =>
         {
+            canvas.SetLayerEffectPreview(null, null);
+            canvas.SetLayerColorAdjustmentPreview(null, null);
+            layerAdjustmentPreview?.Dispose();
+            layerAdjustmentPreview = null;
             dockManager.Dispose();
             if (ReferenceEquals(activeDockManager, dockManager))
                 activeDockManager = null;
@@ -3105,6 +3317,7 @@ public partial class Form1 : Form
                 bool alignmentAvailable = movableAlignmentCount > 0 &&
                     (hasLockedReference || movableAlignmentCount > 1);
                 alignHorizontalButton.Enabled = alignVerticalButton.Enabled = alignmentAvailable;
+                UpdateLayerAdjustmentAvailability();
             }
             finally { updatingLayers = false; }
         }
@@ -3174,12 +3387,26 @@ public partial class Form1 : Form
         {
             using var dialog = new Form
             {
-                Text = "Rename Layer", BackColor = BackColor, ForeColor = ForeColor, Icon = Icon,
-                FormBorderStyle = FormBorderStyle.FixedDialog, StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(320, 100), MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false
+                Text = "Rename Layer",
+                BackColor = BackColor,
+                ForeColor = ForeColor,
+                Icon = Icon,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(320, 100),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false
             };
-            var name = new TextBox { Text = project.ActiveLayer.Name, MaxLength = 100, Location = new Point(15, 15), Width = 290,
-                BackColor = ButtonColor, ForeColor = ForeColor };
+            var name = new TextBox
+            {
+                Text = project.ActiveLayer.Name,
+                MaxLength = 100,
+                Location = new Point(15, 15),
+                Width = 290,
+                BackColor = ButtonColor,
+                ForeColor = ForeColor
+            };
             var confirm = CreateButton("Rename");
             confirm.Location = new Point(225, 55);
             confirm.Click += (_, _) =>
@@ -3203,10 +3430,9 @@ public partial class Form1 : Form
                 RunLayerAction(() => project.SetLayerOpacity((byte)Math.Round(layerOpacity.Value * 255.0 / 100)));
         };
 
-        Color foregroundColor = canvas.DrawingColor;
-        Color backgroundColor = Color.White;
         bool foregroundIsActive = true;
         bool updatingPaletteSelector = false;
+        bool updatingColorControls = false;
         Color? contextSwatch = null;
         var paletteContextMenu = new ContextMenuStrip();
         var removeSwatchItem = new ToolStripMenuItem("Remove from palette");
@@ -3220,26 +3446,535 @@ public partial class Form1 : Form
 
         Color ActiveColor() => foregroundIsActive ? foregroundColor : backgroundColor;
 
+        void UpdateEffectsMenuAvailability()
+        {
+            PixelLayer layer = project.ActiveLayer;
+            bool editableLayer = layer.Visible && !layer.Locked && !canvas.IsPlaybackPreview;
+            foreach ((LayerEffectKind kind, ToolStripMenuItem item) in effectMenuItems)
+            {
+                item.Enabled = editableLayer;
+                item.Checked = layer.Effects.Any(effect => effect.Kind == kind);
+            }
+            if (clearLayerEffectsMenuItem is not null)
+                clearLayerEffectsMenuItem.Enabled = editableLayer && layer.Effects.Count != 0;
+        }
+
+        void UpdateLayerAdjustmentAvailability()
+        {
+            bool editableLayer = project.ActiveLayer.Visible && !project.ActiveLayer.Locked &&
+                !canvas.IsPlaybackPreview;
+            if (hueSaturationMenuItem is not null)
+                hueSaturationMenuItem.Enabled = editableLayer && layerAdjustmentPreview is null;
+            UpdateEffectsMenuAvailability();
+        }
+
+        bool BeginLayerAdjustmentPreview()
+        {
+            if (layerAdjustmentPreview is not null)
+                return true;
+            if (!project.ActiveLayer.Visible || project.ActiveLayer.Locked || canvas.IsPlaybackPreview)
+            {
+                MessageBox.Show(this, "Select a visible, unlocked layer before adjusting its colors.",
+                    "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+            canvas.FinishStroke();
+            if (canvas.IsTransforming)
+            {
+                MessageBox.Show(this, "Finish or cancel the current transform before adjusting layer colors.",
+                    "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+
+            PixelLayer layer = project.ActiveLayer;
+            Rectangle canvasBounds = new(0, 0, project.Width, project.Height);
+            Rectangle? selection = canvas.Selection;
+            Rectangle area = selection is Rectangle selected
+                ? Rectangle.Intersect(canvasBounds, selected)
+                : canvasBounds;
+            if (area.IsEmpty)
+            {
+                MessageBox.Show(this, "The current selection does not overlap the canvas.",
+                    "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return false;
+            }
+
+            try
+            {
+                layerAdjustmentPreview = new LayerAdjustmentPreview(layer, area, selection,
+                    selection is null ? null : canvas.SelectionMask);
+            }
+            catch (Exception exception) when (exception is ArgumentException or ExternalException)
+            {
+                MessageBox.Show(this, $"Could not create the layer adjustment preview:\n{exception.Message}",
+                    "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
+            }
+            canvas.SetLayerColorAdjustmentPreview(layer, layerAdjustmentPreview.Preview);
+            return true;
+        }
+
+        bool FinishLayerAdjustment(bool apply)
+        {
+            LayerAdjustmentPreview? preview = layerAdjustmentPreview;
+            if (preview is null)
+                return true;
+            if (apply)
+            {
+                try
+                {
+                    project.CommitLayerColorAdjustment(preview.Layer, preview.Area,
+                        preview.Original, preview.Preview);
+                }
+                catch (Exception exception) when (exception is ArgumentException or
+                    InvalidOperationException or ExternalException)
+                {
+                    MessageBox.Show(this, $"Could not apply the layer color adjustment:\n{exception.Message}",
+                        "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+            }
+
+            canvas.SetLayerColorAdjustmentPreview(null, null);
+            layerAdjustmentPreview = null;
+            preview.Dispose();
+            UpdateControls();
+            return true;
+        }
+
+        void UpdateLayerAdjustmentPreview(Form dialog, Label hueValue, Label saturationValue,
+            Label brightnessValue, int hueOffset, int saturationPercent, int brightnessPercent)
+        {
+            if (layerAdjustmentPreview is not LayerAdjustmentPreview activePreview)
+                return;
+            hueValue.Text = $"{hueOffset}°";
+            saturationValue.Text = $"{saturationPercent}%";
+            brightnessValue.Text = $"{brightnessPercent}%";
+            try
+            {
+                LayerColorAdjustment.RenderPreview(activePreview.Original, activePreview.Preview,
+                    activePreview.Area, activePreview.Selection, activePreview.SelectionMask,
+                    hueOffset, saturationPercent, brightnessPercent);
+                canvas.Invalidate();
+            }
+            catch (Exception exception) when (exception is ArgumentException or ExternalException or InvalidOperationException)
+            {
+                MessageBox.Show(this, $"Could not update the layer color preview:\n{exception.Message}",
+                    "Layer Adjustment", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                FinishLayerAdjustment(apply: false);
+                dialog.DialogResult = DialogResult.Cancel;
+            }
+        }
+
+        void ShowLayerAdjustmentDialog()
+        {
+            if (!BeginLayerAdjustmentPreview())
+                return;
+
+            using var dialog = new Form
+            {
+                Text = "Hue / Saturation / Brightness",
+                AccessibleName = "Layer color adjustment dialog",
+                BackColor = BackColor,
+                ForeColor = ForeColor,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(360, 190),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false
+            };
+            dialog.Icon = Icon;
+            var adjustments = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 126,
+                ColumnCount = 3,
+                RowCount = 3,
+                Padding = new Padding(12, 8, 12, 4)
+            };
+            adjustments.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            adjustments.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            adjustments.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
+            for (int row = 0; row < 3; row++)
+                adjustments.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 3));
+
+            var hueSlider = CreateColorSlider("Hue adjustment", -180, 180, 0);
+            var saturationSlider = CreateColorSlider("Saturation adjustment", 0, 200, 100);
+            var brightnessSlider = CreateColorSlider("Brightness adjustment", 0, 200, 100);
+            var hueValue = new Label
+            {
+                Text = "0°",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                AccessibleName = "Hue value"
+            };
+            var saturationValue = new Label
+            {
+                Text = "100%",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                AccessibleName = "Saturation value"
+            };
+            var brightnessValue = new Label
+            {
+                Text = "100%",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                AccessibleName = "Brightness value"
+            };
+            foreach (var (label, slider, valueLabel, row) in new[]
+            {
+                ("Hue", hueSlider, hueValue, 0),
+                ("Saturation", saturationSlider, saturationValue, 1),
+                ("Brightness", brightnessSlider, brightnessValue, 2)
+            })
+            {
+                adjustments.Controls.Add(new Label
+                {
+                    Text = label,
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                }, 0, row);
+                adjustments.Controls.Add(slider, 1, row);
+                adjustments.Controls.Add(valueLabel, 2, row);
+            }
+
+            var buttons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 44,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(8, 3, 8, 5),
+                WrapContents = false
+            };
+            var apply = CreateButton("Apply");
+            apply.Size = new Size(82, 28);
+            apply.AccessibleName = "Apply layer color adjustment";
+            var cancel = CreateButton("Cancel");
+            cancel.Size = new Size(82, 28);
+            cancel.AccessibleName = "Cancel layer color adjustment";
+            buttons.Controls.Add(apply);
+            buttons.Controls.Add(cancel);
+            dialog.Controls.Add(adjustments);
+            dialog.Controls.Add(buttons);
+            dialog.AcceptButton = apply;
+            dialog.CancelButton = cancel;
+
+            void PreviewAdjustment()
+            {
+                UpdateLayerAdjustmentPreview(dialog, hueValue, saturationValue, brightnessValue,
+                    hueSlider.Value, saturationSlider.Value, brightnessSlider.Value);
+            }
+            hueSlider.ValueChanged += (_, _) => PreviewAdjustment();
+            saturationSlider.ValueChanged += (_, _) => PreviewAdjustment();
+            brightnessSlider.ValueChanged += (_, _) => PreviewAdjustment();
+            apply.Click += (_, _) =>
+            {
+                if (FinishLayerAdjustment(apply: true))
+                    dialog.DialogResult = DialogResult.OK;
+            };
+            cancel.Click += (_, _) => dialog.DialogResult = DialogResult.Cancel;
+
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                FinishLayerAdjustment(apply: false);
+        }
+
+        void ShowLayerEffectDialog(LayerEffectKind kind)
+        {
+            PixelLayer layer = project.ActiveLayer;
+            if (!layer.Visible || layer.Locked || canvas.IsPlaybackPreview)
+            {
+                MessageBox.Show(this, "Select a visible, unlocked layer before adding an effect.",
+                    "Effects", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string effectName = kind switch
+            {
+                LayerEffectKind.DropShadow => "Drop Shadow",
+                LayerEffectKind.OuterGlow => "Outer Glow",
+                LayerEffectKind.Blur => "Blur",
+                LayerEffectKind.OuterOutline => "Outer Outline",
+                LayerEffectKind.InnerOutline => "Inner Outline",
+                _ => throw new ArgumentOutOfRangeException(nameof(kind))
+            };
+            LayerEffect initial = layer.Effects.FirstOrDefault(effect => effect.Kind == kind) ??
+                LayerEffect.CreateDefault(kind);
+            using var dialog = new Form
+            {
+                Text = effectName,
+                AccessibleName = $"Layer effect dialog: {effectName}",
+                BackColor = BackColor,
+                ForeColor = ForeColor,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                ClientSize = new Size(390, kind == LayerEffectKind.DropShadow ? 272 : 220),
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false
+            };
+            dialog.Icon = Icon;
+
+            int rowCount = kind == LayerEffectKind.DropShadow ? 5 :
+                kind == LayerEffectKind.Blur ? 2 : 3;
+            var settings = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = rowCount * 38 + 12,
+                ColumnCount = 3,
+                RowCount = rowCount,
+                Padding = new Padding(12, 6, 12, 0)
+            };
+            settings.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            settings.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 54));
+            for (int row = 0; row < rowCount; row++)
+                settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+
+            var radius = CreateColorSlider("Effect radius", 0, LayerEffect.MaximumRadius, initial.Radius);
+            var opacity = CreateColorSlider("Effect opacity", 0, 100, initial.OpacityPercent);
+            var radiusValue = new Label
+            {
+                Text = initial.Radius.ToString(),
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                AccessibleName = "Effect radius value"
+            };
+            var opacityValue = new Label
+            {
+                Text = $"{initial.OpacityPercent}%",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleRight,
+                AccessibleName = "Effect opacity value"
+            };
+            void AddSliderRow(string label, TrackBar slider, Label value, int row)
+            {
+                settings.Controls.Add(new Label
+                {
+                    Text = label,
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                }, 0, row);
+                settings.Controls.Add(slider, 1, row);
+                settings.Controls.Add(value, 2, row);
+            }
+            AddSliderRow(kind == LayerEffectKind.Blur ? "Radius" : "Spread", radius, radiusValue, 0);
+            AddSliderRow("Opacity", opacity, opacityValue, 1);
+
+            int nextRow = 2;
+            var colorButton = CreateButton("Choose color...");
+            colorButton.Dock = DockStyle.Fill;
+            colorButton.AccessibleName = "Choose effect color";
+            Color effectColor = Color.FromArgb(initial.ColorArgb);
+            int offsetX = initial.OffsetX;
+            int offsetY = initial.OffsetY;
+            void UpdateColorButton()
+            {
+                colorButton.BackColor = effectColor;
+                colorButton.ForeColor = effectColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
+            }
+            UpdateColorButton();
+            if (kind != LayerEffectKind.Blur)
+            {
+                settings.Controls.Add(new Label
+                {
+                    Text = "Color",
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                }, 0, nextRow);
+                settings.Controls.Add(colorButton, 1, nextRow);
+                settings.SetColumnSpan(colorButton, 2);
+                nextRow++;
+                colorButton.Click += (_, _) =>
+                {
+                    using var colorDialog = new ColorDialog { Color = effectColor, FullOpen = true };
+                    if (colorDialog.ShowDialog(dialog) != DialogResult.OK)
+                        return;
+                    effectColor = colorDialog.Color;
+                    UpdateColorButton();
+                    UpdateEffectPreview();
+                };
+            }
+
+            NumericUpDown? offsetXControl = null;
+            NumericUpDown? offsetYControl = null;
+            if (kind == LayerEffectKind.DropShadow)
+            {
+                offsetXControl = new NumericUpDown
+                {
+                    Minimum = -LayerEffect.MaximumOffset,
+                    Maximum = LayerEffect.MaximumOffset,
+                    Value = Math.Clamp(initial.OffsetX, -LayerEffect.MaximumOffset, LayerEffect.MaximumOffset),
+                    Width = 70,
+                    AccessibleName = "Shadow horizontal offset"
+                };
+                offsetYControl = new NumericUpDown
+                {
+                    Minimum = -LayerEffect.MaximumOffset,
+                    Maximum = LayerEffect.MaximumOffset,
+                    Value = Math.Clamp(initial.OffsetY, -LayerEffect.MaximumOffset, LayerEffect.MaximumOffset),
+                    Width = 70,
+                    AccessibleName = "Shadow vertical offset"
+                };
+                settings.Controls.Add(new Label
+                {
+                    Text = "Offset X",
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                }, 0, nextRow);
+                settings.Controls.Add(offsetXControl, 1, nextRow);
+                nextRow++;
+                settings.Controls.Add(new Label
+                {
+                    Text = "Offset Y",
+                    Dock = DockStyle.Fill,
+                    TextAlign = ContentAlignment.MiddleLeft
+                }, 0, nextRow);
+                settings.Controls.Add(offsetYControl, 1, nextRow);
+            }
+
+            var buttons = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 44,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(8, 3, 8, 5),
+                WrapContents = false
+            };
+            var apply = CreateButton("Apply");
+            apply.Size = new Size(76, 28);
+            apply.AccessibleName = "Apply layer effect";
+            var remove = CreateButton("Remove");
+            remove.Size = new Size(76, 28);
+            remove.AccessibleName = "Remove layer effect";
+            remove.Enabled = layer.Effects.Any(effect => effect.Kind == kind);
+            var cancel = CreateButton("Cancel");
+            cancel.Size = new Size(76, 28);
+            cancel.AccessibleName = "Cancel layer effect";
+            buttons.Controls.Add(apply);
+            buttons.Controls.Add(cancel);
+            buttons.Controls.Add(remove);
+            dialog.Controls.Add(settings);
+            dialog.Controls.Add(buttons);
+            dialog.AcceptButton = apply;
+            dialog.CancelButton = cancel;
+
+            LayerEffect BuildEffect() => new(kind, radius.Value, opacity.Value, effectColor.ToArgb(),
+                offsetX, offsetY);
+            List<LayerEffect> BuildEffectList(bool removeEffect)
+            {
+                List<LayerEffect> effects = layer.Effects.ToList();
+                int existingIndex = effects.FindIndex(effect => effect.Kind == kind);
+                if (removeEffect)
+                {
+                    if (existingIndex >= 0)
+                        effects.RemoveAt(existingIndex);
+                }
+                else if (existingIndex >= 0)
+                {
+                    effects[existingIndex] = BuildEffect();
+                }
+                else
+                {
+                    effects.Add(BuildEffect());
+                }
+                return effects;
+            }
+            bool PreviewEffect()
+            {
+                try
+                {
+                    Bitmap preview = LayerEffectsRenderer.Render(layer.Image, BuildEffectList(removeEffect: false));
+                    canvas.SetLayerEffectPreview(layer, preview);
+                    return true;
+                }
+                catch (Exception exception) when (exception is ArgumentException or
+                    InvalidOperationException or ExternalException)
+                {
+                    MessageBox.Show(this, $"Could not preview the layer effect:\n{exception.Message}",
+                        "Effects", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return false;
+                }
+            }
+            bool CommitEffect(bool removeEffect)
+            {
+                try
+                {
+                    project.SetLayerEffects(layer, BuildEffectList(removeEffect));
+                    canvas.SetLayerEffectPreview(null, null);
+                    UpdateEffectsMenuAvailability();
+                    dialog.DialogResult = DialogResult.OK;
+                    return true;
+                }
+                catch (Exception exception) when (exception is ArgumentException or
+                    InvalidOperationException)
+                {
+                    MessageBox.Show(this, exception.Message, "Effects",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return false;
+                }
+            }
+            void UpdateEffectPreview()
+            {
+                radiusValue.Text = radius.Value.ToString();
+                opacityValue.Text = $"{opacity.Value}%";
+                if (!PreviewEffect())
+                    dialog.DialogResult = DialogResult.Cancel;
+            }
+            radius.ValueChanged += (_, _) => UpdateEffectPreview();
+            opacity.ValueChanged += (_, _) => UpdateEffectPreview();
+            if (offsetXControl is not null)
+                offsetXControl.ValueChanged += (_, _) =>
+                {
+                    offsetX = (int)offsetXControl.Value;
+                    UpdateEffectPreview();
+                };
+            if (offsetYControl is not null)
+                offsetYControl.ValueChanged += (_, _) =>
+                {
+                    offsetY = (int)offsetYControl.Value;
+                    UpdateEffectPreview();
+                };
+            apply.Click += (_, _) => CommitEffect(removeEffect: false);
+            remove.Click += (_, _) => CommitEffect(removeEffect: true);
+            cancel.Click += (_, _) => dialog.DialogResult = DialogResult.Cancel;
+
+            if (!PreviewEffect())
+                return;
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+                canvas.SetLayerEffectPreview(null, null);
+        }
+
         void UpdateColorControls()
         {
             Color activeColor = ActiveColor();
-            colorPicker.SelectedColor = activeColor;
-            string formattedColor = ColorHex.Format(activeColor);
-            if (hexColorBox.Text != formattedColor)
-                hexColorBox.Text = formattedColor;
-            hexColorBox.BackColor = ButtonColor;
-            foregroundButton.BackColor = foregroundColor;
-            foregroundButton.ForeColor = foregroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
-            foregroundButton.FlatAppearance.BorderColor = foregroundIsActive
-                ? Color.FromArgb(54, 117, 204)
-                : Color.FromArgb(90, 90, 100);
-            foregroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 2 : 1;
-            backgroundButton.BackColor = backgroundColor;
-            backgroundButton.ForeColor = backgroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
-            backgroundButton.FlatAppearance.BorderColor = foregroundIsActive
-                ? Color.FromArgb(90, 90, 100)
-                : Color.FromArgb(54, 117, 204);
-            backgroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 1 : 2;
+            updatingColorControls = true;
+            try
+            {
+                colorPicker.SelectedColor = activeColor;
+                string formattedColor = ColorHex.Format(activeColor);
+                if (hexColorBox.Text != formattedColor)
+                    hexColorBox.Text = formattedColor;
+                hexColorBox.BackColor = ButtonColor;
+                foregroundButton.BackColor = foregroundColor;
+                foregroundButton.ForeColor = foregroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
+                foregroundButton.FlatAppearance.BorderColor = foregroundIsActive
+                    ? Color.FromArgb(54, 117, 204)
+                    : Color.FromArgb(90, 90, 100);
+                foregroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 2 : 1;
+                backgroundButton.BackColor = backgroundColor;
+                backgroundButton.ForeColor = backgroundColor.GetBrightness() < 0.55f ? Color.White : Color.Black;
+                backgroundButton.FlatAppearance.BorderColor = foregroundIsActive
+                    ? Color.FromArgb(90, 90, 100)
+                    : Color.FromArgb(54, 117, 204);
+                backgroundButton.FlatAppearance.BorderSize = foregroundIsActive ? 1 : 2;
+                UpdateLayerAdjustmentAvailability();
+            }
+            finally
+            {
+                updatingColorControls = false;
+            }
         }
 
         void SetActiveColor(Color color)
@@ -3248,6 +3983,7 @@ public partial class Form1 : Form
                 foregroundColor = color;
             else
                 backgroundColor = color;
+            SaveColorPreferences();
             canvas.DrawingColor = color;
             UpdateColorControls();
         }
@@ -3517,6 +4253,7 @@ public partial class Form1 : Form
         void SwapColors()
         {
             (foregroundColor, backgroundColor) = (backgroundColor, foregroundColor);
+            SaveColorPreferences();
             canvas.DrawingColor = ActiveColor();
             UpdateColorControls();
         }
@@ -3524,7 +4261,11 @@ public partial class Form1 : Form
         RefreshPaletteSwatches();
         RefreshPaletteSelector();
         addSwatchButton.Enabled = paletteStoreAvailable;
-        colorPicker.SelectedColorChanged += (_, _) => SetActiveColor(colorPicker.SelectedColor);
+        colorPicker.SelectedColorChanged += (_, _) =>
+        {
+            if (!updatingColorControls)
+                SetActiveColor(colorPicker.SelectedColor);
+        };
         foregroundButton.Click += (_, _) => SelectColorTarget(true);
         backgroundButton.Click += (_, _) => SelectColorTarget(false);
         swapColorsButton.Click += (_, _) => SwapColors();
@@ -3572,6 +4313,8 @@ public partial class Form1 : Form
             line.BackColor = canvas.IsLine ? Color.FromArgb(45, 93, 160) : ButtonColor;
             fill.BackColor = canvas.IsFill ? Color.FromArgb(45, 93, 160) : ButtonColor;
             rectangle.BackColor = canvas.IsRectangle ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            cropExtend.BackColor = canvas.IsCropExtend ? Color.FromArgb(45, 93, 160) : ButtonColor;
+            smudge.BackColor = canvas.IsSmudge ? Color.FromArgb(45, 93, 160) : ButtonColor;
             rectangle.Image = rectangleFilled ? rectangleFilledIcon : rectangleOutlineIcon;
             ellipse.BackColor = canvas.IsEllipse ? Color.FromArgb(45, 93, 160) : ButtonColor;
             ellipse.Image = ellipseFilled ? ellipseFilledIcon : ellipseOutlineIcon;
@@ -3602,7 +4345,14 @@ public partial class Form1 : Form
                 temporaryEyedropperActive = false;
                 temporaryEyedropperReturnTool = null;
             }
+            if (tool != cropExtend && canvas.IsResizingCanvas)
+                canvas.CancelCanvasResize();
             canvas.FinishStrokePreservingFloatingSelection();
+            if (tool == cropExtend)
+            {
+                canvas.FinishStroke();
+                canvas.ClearSelection();
+            }
             canvas.IsPencil = tool == pencil;
             if (!canvas.IsPencil) canvas.ResetPencilAnchor();
             canvas.IsEraser = tool == eraser;
@@ -3617,6 +4367,8 @@ public partial class Form1 : Form
             else if (tool == ellipse) canvas.ShapeFilled = ellipseFilled;
             canvas.IsSelect = tool == select;
             canvas.IsMove = tool == move;
+            canvas.IsCropExtend = tool == cropExtend;
+            canvas.IsSmudge = tool == smudge;
             canvas.UpdateToolCursor();
             UpdateControls();
         }
@@ -3683,7 +4435,8 @@ public partial class Form1 : Form
             if (canvas.IsEyedropper)
                 SelectTool(returnTool ?? pencil);
         }
-        foreach (Button tool in new[] { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand })
+        foreach (Button tool in new[]
+            { pencil, eraser, eyedropper, fill, zoomTool, line, rectangle, ellipse, select, move, hand, cropExtend, smudge })
         {
             if (tool == rectangle || tool == ellipse)
             {
@@ -3711,9 +4464,14 @@ public partial class Form1 : Form
             canvas.FinishStroke();
             if (canvas.Selection is not Rectangle region)
             {
-                MessageBox.Show(this, "Select an area to copy.", "Copy", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return false;
+                layerClipboard?.Dispose();
+                layerClipboard = new LayerClipboard(project.ActiveLayer);
+                layerClipboardActive = true;
+                return true;
             }
+            layerClipboard?.Dispose();
+            layerClipboard = null;
+            layerClipboardActive = false;
             try
             {
                 using Bitmap image = canvas.CopySelectedRegion();
@@ -3747,6 +4505,23 @@ public partial class Form1 : Form
         void PasteSelection()
         {
             canvas.FinishStroke();
+            if (layerClipboardActive && layerClipboard is LayerClipboard copiedLayer)
+            {
+                try
+                {
+                    project.PasteLayer(copiedLayer.Image, copiedLayer.Name,
+                        copiedLayer.Visible, copiedLayer.Locked, copiedLayer.Opacity,
+                        copiedLayer.Effects);
+                    canvas.ClearSelection();
+                    SelectTool(move);
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or ArgumentException)
+                {
+                    MessageBox.Show(this, exception.Message, "Paste Layer",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                return;
+            }
             try
             {
                 IDataObject? data = Clipboard.GetDataObject();
@@ -3860,29 +4635,29 @@ public partial class Form1 : Form
             canvas.FinishStroke();
             try
             {
-                if (canvas.Selection is Rectangle selected)
+                if (canvas.IsSelect)
                 {
+                    if (canvas.Selection is not Rectangle selected)
+                        return false;
                     project.DeleteRegion(selected, canvas.SelectionMask);
                 }
-                else if (canvas.IsMove)
+                else
                 {
                     PixelLayer[] selectedLayers = canvas.SelectedLayers
                         .Where(project.Layers.Contains).ToArray();
+                    if (selectedLayers.Length == 0)
+                        return false;
                     if (selectedLayers.Length > 1)
                         project.DeleteLayers(selectedLayers);
                     else
                         project.DeleteLayer();
                     canvas.ClearSelection();
                 }
-                else
-                {
-                    return false;
-                }
             }
             catch (InvalidOperationException exception)
             {
                 MessageBox.Show(this, exception.Message,
-                    canvas.Selection is not null ? "Delete Selection" : "Delete Layer",
+                    canvas.IsSelect ? "Delete Selection" : "Delete Layer",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             return true;
@@ -4042,6 +4817,18 @@ public partial class Form1 : Form
                 canvas.SpaceDown = true;
                 e.SuppressKeyPress = true;
             }
+            else if (canvas.IsResizingCanvas && !IsTextInputFocused() &&
+                !e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Escape)
+            {
+                canvas.CancelCanvasResize();
+                e.SuppressKeyPress = true;
+            }
+            else if (canvas.IsResizingCanvas && !IsTextInputFocused() &&
+                !e.Control && !e.Alt && !e.Shift && e.KeyCode is Keys.Enter or Keys.Return)
+            {
+                canvas.CommitCanvasResize();
+                e.SuppressKeyPress = true;
+            }
             else if (canvas.IsTransforming && !IsTextInputFocused() &&
                 !e.Control && !e.Alt && !e.Shift && e.KeyCode is Keys.Enter or Keys.Return)
             {
@@ -4145,6 +4932,10 @@ public partial class Form1 : Form
         editMenu.DropDownItems.Add(ShortcutCommand("Deselect", "edit.deselect", () => deselect.PerformClick()));
         editMenu.DropDownItems.Add(ShortcutCommand("Delete", "edit.delete", () => DeleteCanvasContent()));
         editMenu.DropDownItems.Add(new ToolStripSeparator());
+        hueSaturationMenuItem = Command("Hue / Saturation...", ShowLayerAdjustmentDialog);
+        hueSaturationMenuItem.AccessibleName = "Adjust layer colors";
+        editMenu.DropDownItems.Add(hueSaturationMenuItem);
+        editMenu.DropDownItems.Add(new ToolStripSeparator());
         editMenu.DropDownItems.Add(ShortcutCommand("Keyboard Shortcuts...", "edit.keyboardShortcuts",
             OpenKeyboardShortcuts));
         var preferencesMenu = new ToolStripMenuItem("Preferences");
@@ -4153,6 +4944,30 @@ public partial class Form1 : Form
         preferencesMenu.DropDownItems.Add(ShortcutCommand("Keyboard Shortcuts...", "edit.keyboardShortcuts",
             OpenKeyboardShortcuts));
         editMenu.DropDownItems.Add(preferencesMenu);
+
+        var effectsMenu = new ToolStripMenuItem("Effects");
+        foreach (LayerEffectKind kind in Enum.GetValues<LayerEffectKind>())
+        {
+            string effectName = kind switch
+            {
+                LayerEffectKind.DropShadow => "Drop Shadow...",
+                LayerEffectKind.OuterGlow => "Outer Glow...",
+                LayerEffectKind.Blur => "Blur...",
+                LayerEffectKind.OuterOutline => "Outer Outline...",
+                LayerEffectKind.InnerOutline => "Inner Outline...",
+                _ => throw new ArgumentOutOfRangeException(nameof(kind))
+            };
+            ToolStripMenuItem item = Command(effectName, () => ShowLayerEffectDialog(kind));
+            item.AccessibleName = $"Layer effect: {kind}";
+            effectMenuItems.Add(kind, item);
+            effectsMenu.DropDownItems.Add(item);
+        }
+        effectsMenu.DropDownItems.Add(new ToolStripSeparator());
+        clearLayerEffectsMenuItem = Command("Clear Layer Effects",
+            () => RunLayerAction(() => project.SetLayerEffects(project.ActiveLayer, [])));
+        clearLayerEffectsMenuItem.AccessibleName = "Clear layer effects";
+        effectsMenu.DropDownItems.Add(clearLayerEffectsMenuItem);
+        effectsMenu.DropDownOpening += (_, _) => UpdateEffectsMenuAvailability();
 
         var spriteMenu = new ToolStripMenuItem("Sprite");
         spriteMenu.DropDownItems.Add(Command("Grid Settings...", () => gridSettingsButton.PerformClick()));
@@ -4215,7 +5030,9 @@ public partial class Form1 : Form
             MessageBox.Show(this, "Zainypix", "About Zainypix",
                 MessageBoxButtons.OK, MessageBoxIcon.Information)));
         UpdateShortcutMenuDisplays();
-        menuStrip.Items.AddRange([fileMenu, editMenu, spriteMenu, layerMenu, frameMenu, selectMenu, viewMenu, helpMenu]);
+        menuStrip.Items.AddRange([fileMenu, editMenu, effectsMenu, spriteMenu, layerMenu, frameMenu, selectMenu, viewMenu, helpMenu]);
+        UpdateLayerAdjustmentAvailability();
+        UpdateEffectsMenuAvailability();
 
         KeyEventHandler releaseSpace = (_, e) =>
         {
@@ -4688,7 +5505,12 @@ public partial class Form1 : Form
         }
         try
         {
-            preferences = preferences with { Window = preferences.Window ?? workspacePreferences?.Window };
+            preferences = preferences with
+            {
+                Version = 3,
+                Window = preferences.Window ?? workspacePreferences?.Window,
+                Colors = preferences.Colors ?? workspacePreferences?.Colors
+            };
             workspacePreferencesStore.Save(preferences);
             workspacePreferences = preferences;
         }
@@ -4698,6 +5520,15 @@ public partial class Form1 : Form
             MessageBox.Show(this, $"Could not save workspace preferences:\n{exception.Message}",
                 "Workspace Preferences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    private void SaveColorPreferences()
+    {
+        WorkspacePreferences preferences = workspacePreferences ?? new WorkspacePreferences(3, []);
+        SaveWorkspacePreferences(preferences with
+        {
+            Colors = new WorkspaceColorPreferences(foregroundColor.ToArgb(), backgroundColor.ToArgb())
+        }, userInitiated: false);
     }
 
     private void ClearScreen()
@@ -4815,6 +5646,50 @@ public partial class Form1 : Form
                 "Save Project", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
+    }
+
+    private bool CloseProject(PixelProject project)
+    {
+        int projectIndex = projects.IndexOf(project);
+        if (projectIndex < 0)
+            return false;
+        bool wasActive = ReferenceEquals(activeProject, project);
+        if (wasActive)
+            activeCanvas?.FinishStroke();
+
+        if (project.HasOffCanvasPixels &&
+            MessageBox.Show(this,
+                $"\"{project.Name}\" has pixels outside the canvas. They will be lost when this project closes, even if it is saved.\n\nClose anyway?",
+                "Off-canvas Pixels", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            return false;
+
+        if (project.IsDirty)
+        {
+            DialogResult result = MessageBox.Show(this, $"Save changes to {project.Name} before closing?",
+                "Unsaved Project", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning);
+            if (result == DialogResult.Cancel || (result == DialogResult.Yes && !SaveProject(project, false)))
+                return false;
+        }
+
+        RemoveRecoverySnapshot(project);
+        projects.Remove(project);
+        recentProjects.Remove(project);
+        project.Dispose();
+
+        if (projects.Count == 0)
+        {
+            ShowMainMenu();
+        }
+        else
+        {
+            PixelProject nextProject = wasActive
+                ? projects[Math.Min(projectIndex, projects.Count - 1)]
+                : activeProject is not null && projects.Contains(activeProject)
+                    ? activeProject
+                    : projects[^1];
+            ShowProject(nextProject);
+        }
+        return true;
     }
 
     private void ConfirmClose(object? sender, FormClosingEventArgs e)
@@ -5195,6 +6070,7 @@ public partial class Form1 : Form
         using var options = new Form
         {
             Text = "Animation Export Options",
+            AccessibleName = "Animation export options dialog",
             BackColor = BackColor,
             ForeColor = ForeColor,
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -5224,7 +6100,8 @@ public partial class Form1 : Form
             DropDownStyle = ComboBoxStyle.DropDownList,
             Dock = DockStyle.Fill,
             BackColor = ButtonColor,
-            ForeColor = ForeColor
+            ForeColor = ForeColor,
+            AccessibleName = "Animation export format"
         };
         format.Items.AddRange(["Animated GIF", "Sprite Sheet PNG"]);
         format.SelectedIndex = 0;
@@ -5235,7 +6112,8 @@ public partial class Form1 : Form
             Value = 1,
             Dock = DockStyle.Fill,
             BackColor = ButtonColor,
-            ForeColor = ForeColor
+            ForeColor = ForeColor,
+            AccessibleName = "Animation export scale"
         };
         int frameCount = project.Frames.Count;
         int minimumColumns = Math.Max(1, (frameCount +
@@ -5268,9 +6146,12 @@ public partial class Form1 : Form
         var cancel = CreateButton("Cancel");
         cancel.AutoSize = true;
         cancel.DialogResult = DialogResult.Cancel;
+        cancel.AccessibleName = "Cancel animation export options";
         var choose = CreateButton("Choose file...");
         choose.AutoSize = true;
         choose.Anchor = AnchorStyles.Right;
+        choose.DialogResult = DialogResult.OK;
+        choose.AccessibleName = "Choose animation export file";
         layout.Controls.Add(cancel, 0, 4);
         layout.Controls.Add(choose, 1, 4);
         options.Controls.Add(layout);
@@ -5629,7 +6510,7 @@ public partial class Form1 : Form
     private static bool IsProjectFileError(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException or FormatException or ExternalException or NotSupportedException;
 
-    private static void SetToolbarIcon(Button button, string name)
+    private static void SetToolbarIcon(Button button, string name, int? iconSize = null)
     {
         string? resourceName = name switch
         {
@@ -5639,14 +6520,28 @@ public partial class Form1 : Form
                 "align-horizontal" or "align-vertical" or
                 "pencil" or "eraser" or "fill" or "eyedropper" or
                 "rectangle" or "ellipse" or "line" or "hand" or "plus" or "swap-colors" or
-                    "crop-extend" => name,
-                "trash" => "rename-frame",
+                        "crop-extend" or "smudge" => name,
+            "trash" => "rename-frame",
             "zoom" => "zoom-in",
+            "zoom-in" => "zoom-in",
+            "zoom-out" => "zoom-out",
             _ => null
         };
         if (resourceName is not null)
         {
             Image icon = LoadToolbarImage(resourceName);
+            if (iconSize is int size && (icon.Width != size || icon.Height != size))
+            {
+                var resizedIcon = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+                using (Graphics graphics = Graphics.FromImage(resizedIcon))
+                {
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    graphics.DrawImage(icon, new Rectangle(0, 0, size, size),
+                        new Rectangle(0, 0, icon.Width, icon.Height), GraphicsUnit.Pixel);
+                }
+                icon.Dispose();
+                icon = resizedIcon;
+            }
             button.Image = icon;
             button.ImageAlign = ContentAlignment.MiddleCenter;
             button.Disposed += (_, _) => icon.Dispose();
@@ -5719,17 +6614,11 @@ public partial class Form1 : Form
         private static readonly int DarkCheckerArgb = Color.FromArgb(145, 145, 145).ToArgb();
         private static readonly int LightCheckerArgb = Color.FromArgb(190, 190, 190).ToArgb();
         protected readonly PixelProject Project;
-        private readonly Bitmap checkerTile = new(2, 2, PixelFormat.Format32bppArgb);
-        private readonly TextureBrush checkerBrush;
+        private Bitmap? checkerBitmap;
 
         public CanvasPreview(PixelProject project)
         {
             Project = project;
-            checkerTile.SetPixel(0, 0, Color.FromArgb(DarkCheckerArgb));
-            checkerTile.SetPixel(1, 0, Color.FromArgb(LightCheckerArgb));
-            checkerTile.SetPixel(0, 1, Color.FromArgb(LightCheckerArgb));
-            checkerTile.SetPixel(1, 1, Color.FromArgb(DarkCheckerArgb));
-            checkerBrush = new TextureBrush(checkerTile, WrapMode.Tile);
             DoubleBuffered = true;
             ResizeRedraw = true;
             Padding = new Padding(20);
@@ -5771,12 +6660,46 @@ public partial class Form1 : Form
         {
         }
 
-        private void DrawCheckerboard(Graphics graphics, RectangleF bounds, float scale)
+        protected void DrawCheckerboard(Graphics graphics, RectangleF bounds, float scale)
         {
-            if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || scale <= 0) return;
-            using var transform = new Matrix(scale, 0, 0, scale, bounds.Left, bounds.Top);
-            checkerBrush.Transform = transform;
-            graphics.FillRectangle(checkerBrush, bounds);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || scale <= 0 ||
+                bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+            if (checkerBitmap?.Size != ClientSize)
+            {
+                checkerBitmap?.Dispose();
+                checkerBitmap = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+            }
+
+            BitmapData data = checkerBitmap.LockBits(
+                new Rectangle(Point.Empty, checkerBitmap.Size), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int[] row = new int[ClientSize.Width];
+                for (int y = 0; y < ClientSize.Height; y++)
+                {
+                    float documentY = (y + 0.5f - bounds.Top) / scale;
+                    bool insideY = documentY >= 0 && documentY < bounds.Height / scale;
+                    for (int x = 0; x < ClientSize.Width; x++)
+                    {
+                        float documentX = (x + 0.5f - bounds.Left) / scale;
+                        if (!insideY || documentX < 0 || documentX >= bounds.Width / scale)
+                        {
+                            row[x] = 0;
+                            continue;
+                        }
+                        int pixelX = (int)Math.Floor(documentX);
+                        int pixelY = (int)Math.Floor(documentY);
+                        row[x] = ((pixelX + pixelY) & 1) == 0 ? DarkCheckerArgb : LightCheckerArgb;
+                    }
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, y * data.Stride), row.Length);
+                }
+            }
+            finally
+            {
+                checkerBitmap.UnlockBits(data);
+            }
+            graphics.DrawImageUnscaled(checkerBitmap, 0, 0);
         }
 
         protected override void Dispose(bool disposing)
@@ -5784,8 +6707,7 @@ public partial class Form1 : Form
             if (disposing)
             {
                 Project.Changed -= ProjectChanged;
-                checkerBrush.Dispose();
-                checkerTile.Dispose();
+                checkerBitmap?.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -5911,6 +6833,7 @@ public partial class Form1 : Form
         private readonly System.Windows.Forms.Timer selectionMarchTimer = new() { Interval = 90 };
         private float selectionMarchOffset;
         private bool drawing;
+        private bool rightErasing;
         private bool panning;
         private bool fit = true;
         private float zoom = 1;
@@ -5959,12 +6882,20 @@ public partial class Form1 : Form
         private bool transformFlipVertical;
         private bool transformMoving;
         private TransformHandle? transformHandle;
+        private CanvasResizeHandle? canvasResizeHandle;
+        private bool canvasResizePreviewActive;
+        private Rectangle canvasResizeStartBounds;
+        private Rectangle canvasResizePreviewBounds;
         private Point transformMoveStart;
         private Point moveStart;
         private Point moveOffset;
         private Point? lastPencilPoint;
         private Point? pencilStrokeStart;
         private bool isPlaybackPreview;
+        private PixelLayer? layerColorAdjustmentLayer;
+        private Bitmap? layerColorAdjustmentPreview;
+        private PixelLayer? layerEffectPreviewLayer;
+        private Bitmap? layerEffectPreview;
         private enum SelectionOperation
         {
             Replace,
@@ -5973,6 +6904,18 @@ public partial class Form1 : Form
         }
 
         private enum TransformHandle
+        {
+            TopLeft,
+            Top,
+            TopRight,
+            Right,
+            BottomRight,
+            Bottom,
+            BottomLeft,
+            Left
+        }
+
+        private enum CanvasResizeHandle
         {
             TopLeft,
             Top,
@@ -6025,6 +6968,8 @@ public partial class Form1 : Form
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsEraser { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsSmudge { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsHand { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsEyedropper { get; set; }
@@ -6040,7 +6985,26 @@ public partial class Form1 : Form
         internal bool IsSelect { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool IsMove { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+        internal bool IsCropExtend { get; set; }
+        internal bool IsResizingCanvas => canvasResizePreviewActive;
         internal bool IsTransforming => transformSourcePixels is not null;
+        internal void SetLayerColorAdjustmentPreview(PixelLayer? layer, Bitmap? preview)
+        {
+            layerColorAdjustmentLayer = layer;
+            layerColorAdjustmentPreview = preview;
+            if (!IsDisposed)
+                Invalidate();
+        }
+        internal void SetLayerEffectPreview(PixelLayer? layer, Bitmap? preview)
+        {
+            if (!ReferenceEquals(layerEffectPreview, preview))
+                layerEffectPreview?.Dispose();
+            layerEffectPreviewLayer = layer;
+            layerEffectPreview = preview;
+            if (!IsDisposed)
+                Invalidate();
+        }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         internal bool AutoSelectEnabled { get; set; }
         [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -6056,7 +7020,7 @@ public partial class Form1 : Form
         internal int BrushSize => brushSize;
         internal bool AdjustBrushSize(int amount)
         {
-            if ((!IsPencil && !IsEraser) || amount is not (-1 or 1))
+            if ((!IsPencil && !IsEraser && !IsSmudge) || amount is not (-1 or 1))
                 return false;
             int updatedSize = Math.Clamp(brushSize + amount, 1, PixelProject.MaximumBrushSize);
             if (updatedSize != brushSize)
@@ -6069,7 +7033,7 @@ public partial class Form1 : Form
 
         private void DrawBrushCursor(Graphics graphics, Point location)
         {
-            if ((!IsPencil && !IsEraser) || IsPlaybackPreview || IsPickingOrigin || panning ||
+            if ((!IsPencil && !IsEraser && !IsSmudge) || IsPlaybackPreview || IsPickingOrigin || panning ||
                 !TryGetPixel(location, out Point pixel))
                 return;
 
@@ -6352,6 +7316,33 @@ public partial class Form1 : Form
 
         protected override void DrawProjectLayer(Graphics graphics, PixelLayer layer, RectangleF bounds)
         {
+            if (ReferenceEquals(layer, layerEffectPreviewLayer) && layerEffectPreview is Bitmap effectPreview)
+            {
+                if (!layer.Visible || layer.Opacity == 0) return;
+                var matrix = new ColorMatrix { Matrix33 = layer.Opacity / 255f };
+                using var attributes = new ImageAttributes();
+                attributes.SetColorMatrix(matrix);
+                graphics.DrawImage(effectPreview,
+                    [new PointF(bounds.Left, bounds.Top), new PointF(bounds.Right, bounds.Top),
+                        new PointF(bounds.Left, bounds.Bottom)],
+                    new RectangleF(0, 0, Project.Width, Project.Height), GraphicsUnit.Pixel, attributes);
+                return;
+            }
+
+            if (ReferenceEquals(layer, layerColorAdjustmentLayer) &&
+                layerColorAdjustmentPreview is Bitmap adjustmentPreview)
+            {
+                if (!layer.Visible || layer.Opacity == 0) return;
+                var matrix = new ColorMatrix { Matrix33 = layer.Opacity / 255f };
+                using var attributes = new ImageAttributes();
+                attributes.SetColorMatrix(matrix);
+                graphics.DrawImage(adjustmentPreview,
+                    [new PointF(bounds.Left, bounds.Top), new PointF(bounds.Right, bounds.Top),
+                        new PointF(bounds.Left, bounds.Bottom)],
+                    new RectangleF(0, 0, Project.Width, Project.Height), GraphicsUnit.Pixel, attributes);
+                return;
+            }
+
             if (IsTransforming && ReferenceEquals(layer, Project.ActiveLayer))
             {
                 float transformScale = bounds.Width / Project.Width;
@@ -6767,6 +7758,238 @@ public partial class Form1 : Form
             }
         }
 
+        private RectangleF GetCanvasResizeScreenBounds(Rectangle documentBounds, RectangleF canvasBounds)
+        {
+            float scale = canvasBounds.Width / Project.Width;
+            return new RectangleF(
+                canvasBounds.Left + documentBounds.X * scale,
+                canvasBounds.Top + documentBounds.Y * scale,
+                documentBounds.Width * scale,
+                documentBounds.Height * scale);
+        }
+
+        private PointF[] GetCanvasResizeHandlePoints(Rectangle documentBounds)
+        {
+            RectangleF bounds = GetCanvasResizeScreenBounds(documentBounds, CanvasBounds());
+            float middleX = (bounds.Left + bounds.Right) / 2;
+            float middleY = (bounds.Top + bounds.Bottom) / 2;
+            return
+            [
+                new(bounds.Left, bounds.Top), new(middleX, bounds.Top), new(bounds.Right, bounds.Top),
+                new(bounds.Right, middleY), new(bounds.Right, bounds.Bottom), new(middleX, bounds.Bottom),
+                new(bounds.Left, bounds.Bottom), new(bounds.Left, middleY)
+            ];
+        }
+
+        private CanvasResizeHandle? GetCanvasResizeHandleAt(Point location)
+        {
+            Rectangle bounds = canvasResizePreviewActive
+                ? canvasResizePreviewBounds
+                : new Rectangle(0, 0, Project.Width, Project.Height);
+            PointF[] handles = GetCanvasResizeHandlePoints(bounds);
+            for (int index = 0; index < handles.Length; index++)
+            {
+                float dx = location.X - handles[index].X;
+                float dy = location.Y - handles[index].Y;
+                if (dx * dx + dy * dy <= 144)
+                    return (CanvasResizeHandle)index;
+            }
+            return null;
+        }
+
+        private void UpdateCanvasResizeCursor(Point location)
+        {
+            Cursor = GetCanvasResizeHandleAt(location) switch
+            {
+                CanvasResizeHandle.TopLeft or CanvasResizeHandle.BottomRight => Cursors.SizeNWSE,
+                CanvasResizeHandle.TopRight or CanvasResizeHandle.BottomLeft => Cursors.SizeNESW,
+                CanvasResizeHandle.Top or CanvasResizeHandle.Bottom => Cursors.SizeNS,
+                CanvasResizeHandle.Left or CanvasResizeHandle.Right => Cursors.SizeWE,
+                _ => Cursors.Cross
+            };
+        }
+
+        private bool BeginCanvasResize(Point location)
+        {
+            if (GetCanvasResizeHandleAt(location) is not CanvasResizeHandle handle)
+                return false;
+            canvasResizeHandle = handle;
+            canvasResizeStartBounds = canvasResizePreviewActive
+                ? canvasResizePreviewBounds
+                : new Rectangle(0, 0, Project.Width, Project.Height);
+            canvasResizePreviewBounds = canvasResizeStartBounds;
+            canvasResizePreviewActive = true;
+            Capture = true;
+            UpdateCanvasResizePreview(location);
+            return true;
+        }
+
+        private void UpdateCanvasResizePreview(Point location)
+        {
+            if (canvasResizeHandle is not CanvasResizeHandle handle)
+                return;
+            Rectangle start = canvasResizeStartBounds;
+            Point point = GetPixelPosition(location);
+            int left = start.Left;
+            int top = start.Top;
+            int right = start.Right;
+            int bottom = start.Bottom;
+            switch (handle)
+            {
+                case CanvasResizeHandle.TopLeft:
+                    left = Math.Clamp(point.X, right - PixelProject.MaximumCanvasDimension, right - 1);
+                    top = Math.Clamp(point.Y, bottom - PixelProject.MaximumCanvasDimension, bottom - 1);
+                    break;
+                case CanvasResizeHandle.Top:
+                    top = Math.Clamp(point.Y, bottom - PixelProject.MaximumCanvasDimension, bottom - 1);
+                    break;
+                case CanvasResizeHandle.TopRight:
+                    right = Math.Clamp(point.X, left + 1, left + PixelProject.MaximumCanvasDimension);
+                    top = Math.Clamp(point.Y, bottom - PixelProject.MaximumCanvasDimension, bottom - 1);
+                    break;
+                case CanvasResizeHandle.Right:
+                    right = Math.Clamp(point.X, left + 1, left + PixelProject.MaximumCanvasDimension);
+                    break;
+                case CanvasResizeHandle.BottomRight:
+                    right = Math.Clamp(point.X, left + 1, left + PixelProject.MaximumCanvasDimension);
+                    bottom = Math.Clamp(point.Y, top + 1, top + PixelProject.MaximumCanvasDimension);
+                    break;
+                case CanvasResizeHandle.Bottom:
+                    bottom = Math.Clamp(point.Y, top + 1, top + PixelProject.MaximumCanvasDimension);
+                    break;
+                case CanvasResizeHandle.BottomLeft:
+                    left = Math.Clamp(point.X, right - PixelProject.MaximumCanvasDimension, right - 1);
+                    bottom = Math.Clamp(point.Y, top + 1, top + PixelProject.MaximumCanvasDimension);
+                    break;
+                case CanvasResizeHandle.Left:
+                    left = Math.Clamp(point.X, right - PixelProject.MaximumCanvasDimension, right - 1);
+                    break;
+            }
+            canvasResizePreviewBounds = Rectangle.FromLTRB(left, top, right, bottom);
+            Invalidate();
+        }
+
+        internal void CancelCanvasResize()
+        {
+            if (!canvasResizePreviewActive)
+                return;
+            canvasResizeHandle = null;
+            canvasResizePreviewActive = false;
+            Capture = false;
+            Invalidate();
+            RestoreToolCursor();
+        }
+
+        internal void CommitCanvasResize()
+        {
+            if (!canvasResizePreviewActive)
+                return;
+            Rectangle target = canvasResizePreviewBounds;
+            RectangleF previousCanvasBounds = CanvasBounds();
+            float scale = previousCanvasBounds.Width / Project.Width;
+            canvasResizeHandle = null;
+            canvasResizePreviewActive = false;
+            Capture = false;
+            if (target == new Rectangle(0, 0, Project.Width, Project.Height))
+            {
+                Invalidate();
+                RestoreToolCursor();
+                return;
+            }
+
+            try
+            {
+                Project.ResizeCanvas(target);
+                if (!fit)
+                    origin = new PointF(previousCanvasBounds.Left + target.X * scale,
+                        previousCanvasBounds.Top + target.Y * scale);
+                ClearSelection();
+                Invalidate();
+                ViewChanged?.Invoke(this, EventArgs.Empty);
+            }
+            catch (Exception exception) when (exception is ArgumentException or
+                InvalidOperationException or ExternalException or OutOfMemoryException)
+            {
+                MessageBox.Show(this, $"Could not resize the canvas:\n{exception.Message}",
+                    "Crop / Extend", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            RestoreToolCursor();
+        }
+
+        private void DrawCanvasResizeOverlay(Graphics graphics, RectangleF canvasBounds)
+        {
+            if (!IsCropExtend || IsTransforming)
+                return;
+
+            Rectangle original = new(0, 0, Project.Width, Project.Height);
+            Rectangle target = canvasResizePreviewActive ? canvasResizePreviewBounds : original;
+            RectangleF originalScreen = canvasBounds;
+            RectangleF targetScreen = GetCanvasResizeScreenBounds(target, canvasBounds);
+            if (target != original)
+            {
+                GraphicsState state = graphics.Save();
+                using (var removed = new Region(originalScreen))
+                using (var shade = new SolidBrush(Color.FromArgb(145, 12, 14, 22)))
+                {
+                    removed.Exclude(targetScreen);
+                    graphics.SetClip(removed, CombineMode.Replace);
+                    graphics.FillRectangle(shade, ClientRectangle);
+                }
+                graphics.Restore(state);
+
+                state = graphics.Save();
+                using (var added = new Region(targetScreen))
+                using (var tint = new SolidBrush(Color.FromArgb(48, 40, 205, 220)))
+                {
+                    added.Exclude(originalScreen);
+                    graphics.SetClip(added, CombineMode.Replace);
+                    DrawCheckerboard(graphics, targetScreen, targetScreen.Width / target.Width);
+                    graphics.FillRectangle(tint, targetScreen);
+                }
+                graphics.Restore(state);
+            }
+
+            using var originalPen = new Pen(Color.FromArgb(235, 244, 173, 66), 1.5f)
+            {
+                DashStyle = DashStyle.Dot
+            };
+            using var boundaryPen = new Pen(Color.FromArgb(255, 62, 226, 232), 2)
+            {
+                DashStyle = canvasResizePreviewActive ? DashStyle.Dash : DashStyle.Solid
+            };
+            if (target != original)
+                graphics.DrawRectangle(originalPen, originalScreen.X, originalScreen.Y,
+                    originalScreen.Width, originalScreen.Height);
+            graphics.DrawRectangle(boundaryPen, targetScreen.X, targetScreen.Y,
+                targetScreen.Width, targetScreen.Height);
+
+            using var handleFill = new SolidBrush(Color.FromArgb(24, 178, 191, 205));
+            using var handleOutline = new Pen(Color.FromArgb(255, 62, 226, 232), 2);
+            foreach (PointF point in GetCanvasResizeHandlePoints(target))
+            {
+                var grip = new RectangleF(point.X - 6, point.Y - 6, 12, 12);
+                graphics.FillEllipse(handleFill, grip);
+                graphics.DrawEllipse(handleOutline, grip);
+            }
+
+            string label = !canvasResizePreviewActive
+                ? "Crop / Extend - drag an edge or corner"
+                : $"New canvas: {target.Width} x {target.Height} px - Enter accepts, Esc cancels";
+            SizeF textSize = graphics.MeasureString(label, Font);
+            float labelX = Math.Clamp(targetScreen.Left + 6, 4,
+                Math.Max(4, ClientSize.Width - textSize.Width - 12));
+            float labelY = Math.Clamp(targetScreen.Top + 6, 4,
+                Math.Max(4, ClientSize.Height - textSize.Height - 10));
+            var labelBounds = new RectangleF(labelX, labelY, textSize.Width + 10, textSize.Height + 4);
+            using var labelBackground = new SolidBrush(Color.FromArgb(225, 28, 35, 48));
+            using var labelOutline = new Pen(Color.FromArgb(220, 62, 226, 232), 1);
+            using var labelText = new SolidBrush(Color.FromArgb(240, 240, 245));
+            graphics.FillRectangle(labelBackground, labelBounds);
+            graphics.DrawRectangle(labelOutline, labelBounds.X, labelBounds.Y,
+                labelBounds.Width, labelBounds.Height);
+            graphics.DrawString(label, Font, labelText, labelBounds.X + 5, labelBounds.Y + 2);
+        }
+
         private Point GetTransformHandlePoint(Point location)
         {
             RectangleF bounds = CanvasBounds();
@@ -7063,6 +8286,8 @@ public partial class Form1 : Form
                 DrawSelectionRectangleOutline(e.Graphics, preview, bounds, scale);
             if (!IsPlaybackPreview)
                 DrawTransformOverlay(e.Graphics, bounds);
+            if (!IsPlaybackPreview)
+                DrawCanvasResizeOverlay(e.Graphics, bounds);
             if (brushCursorLocation is Point cursorLocation)
                 DrawBrushCursor(e.Graphics, cursorLocation);
         }
@@ -7297,6 +8522,35 @@ public partial class Form1 : Form
             SetZoom(Zoom * (zoomOut ? 1 / 1.25f : 1.25f), location);
         }
 
+        private void BeginRightErase(Point location)
+        {
+            FinishStrokePreservingFloatingSelection();
+            if (floatingSelection && !CommitFloatingSelection())
+                return;
+            if (!Project.ActiveLayer.Visible)
+            {
+                MessageBox.Show(this, "Show the selected layer before erasing.", "Layer Hidden",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (Project.ActiveLayer.Locked)
+            {
+                MessageBox.Show(this, "Unlock the selected layer before erasing.", "Layer Locked",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (!TryGetPixel(location, out Point point))
+                return;
+
+            point = SnapPoint(point);
+            Project.BeginStroke(Color.FromArgb(0, 0, 0, 0));
+            rightErasing = true;
+            drawing = true;
+            Capture = true;
+            previous = point;
+            Project.DrawLine(point, point, brushSize, selection, selectionMask);
+        }
+
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
@@ -7315,6 +8569,12 @@ public partial class Form1 : Form
             Focus();
             if (IsTransforming)
             {
+                if (IsCropExtend && e.Button == MouseButtons.Left)
+                {
+                    MessageBox.Show(this, "Commit or cancel the current transform before resizing the canvas.",
+                        "Crop / Extend", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
                 if (e.Button == MouseButtons.Right)
                     ShowTransformContextMenu(e.Location);
                 else if (e.Button == MouseButtons.Left &&
@@ -7341,6 +8601,12 @@ public partial class Form1 : Form
                 RestoreToolCursor();
                 return;
             }
+            if (e.Button == MouseButtons.Right)
+            {
+                if (!IsCropExtend)
+                    BeginRightErase(e.Location);
+                return;
+            }
             if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && (SpaceDown || IsHand)))
             {
                 FinishStrokePreservingFloatingSelection();
@@ -7357,6 +8623,15 @@ public partial class Form1 : Form
             if (IsZoom && e.Button == MouseButtons.Left)
             {
                 ZoomAtPointer(e.Location, ModifierKeys);
+                return;
+            }
+            if (IsCropExtend)
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    FinishStroke();
+                    BeginCanvasResize(e.Location);
+                }
                 return;
             }
             if (e.Button != MouseButtons.Left)
@@ -7428,13 +8703,19 @@ public partial class Form1 : Form
             }
             point = SnapPoint(point);
             if (IsPencil && TryDrawShiftLine(point, ModifierKeys)) return;
-            Project.BeginStroke(IsEraser ? Color.FromArgb(0, 0, 0, 0) : DrawingColor);
+            if (IsSmudge)
+                Project.BeginSmudgeStroke(point);
+            else
+                Project.BeginStroke(IsEraser ? Color.FromArgb(0, 0, 0, 0) : DrawingColor);
             drawing = true;
             Capture = true;
             previous = point;
             pencilStrokeStart = IsPencil ? point : null;
             if (IsPencil) lastPencilPoint = point;
-            Project.DrawLine(point, point, brushSize, selection, selectionMask);
+            if (IsSmudge)
+                Project.SmudgeLine(point, point, brushSize, selection, selectionMask);
+            else
+                Project.DrawLine(point, point, brushSize, selection, selectionMask);
         }
 
         internal void BeginMove(Point point, bool altDrag)
@@ -7597,7 +8878,9 @@ public partial class Form1 : Form
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
-            if (IsTransforming && e.Button == MouseButtons.Left &&
+            if (e.Button == MouseButtons.Left && IsCropExtend && canvasResizePreviewActive)
+                CommitCanvasResize();
+            else if (IsTransforming && e.Button == MouseButtons.Left &&
                 (GetTransformHandleAt(e.Location) is not null || IsInsideTransformBounds(e.Location)))
                 CommitTransform();
         }
@@ -7625,12 +8908,31 @@ public partial class Form1 : Form
                 UpdateTransformCursor(e.Location);
                 return;
             }
+            if (canvasResizeHandle is not null)
+            {
+                UpdateCanvasResizePreview(e.Location);
+                return;
+            }
             if (panning)
             {
                 origin = new PointF(origin.X + e.X - panStart.X, origin.Y + e.Y - panStart.Y);
                 panStart = e.Location;
                 Invalidate();
                 ViewChanged?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+            if (rightErasing)
+            {
+                if (TryGetPixel(e.Location, out Point erasePoint))
+                {
+                    erasePoint = SnapPoint(erasePoint);
+                    Project.DrawLine(previous ?? erasePoint, erasePoint, brushSize, selection, selectionMask);
+                    previous = erasePoint;
+                }
+                else
+                {
+                    previous = null;
+                }
                 return;
             }
             if (selectionStart is Point selectionAnchor)
@@ -7674,6 +8976,11 @@ public partial class Form1 : Form
                 Invalidate();
                 return;
             }
+            if (IsCropExtend && !drawing)
+            {
+                UpdateCanvasResizeCursor(e.Location);
+                return;
+            }
             if (!drawing)
             {
                 return;
@@ -7683,7 +8990,10 @@ public partial class Form1 : Form
                 point = SnapPoint(point);
                 if (IsPencil && (ModifierKeys & Keys.Shift) != 0 && pencilStrokeStart is Point start)
                     point = ConstrainPencilPoint(start, point);
-                Project.DrawLine(previous ?? point, point, brushSize, selection, selectionMask);
+                if (IsSmudge)
+                    Project.SmudgeLine(previous ?? point, point, brushSize, selection, selectionMask);
+                else
+                    Project.DrawLine(previous ?? point, point, brushSize, selection, selectionMask);
                 previous = point;
                 if (IsPencil) lastPencilPoint = point;
             }
@@ -7698,6 +9008,16 @@ public partial class Form1 : Form
             brushCursorLocation = e.Location;
             Invalidate();
             base.OnMouseUp(e);
+            if (canvasResizeHandle is not null && e.Button == MouseButtons.Left)
+            {
+                UpdateCanvasResizePreview(e.Location);
+                canvasResizeHandle = null;
+                canvasResizePreviewActive = true;
+                Capture = false;
+                Invalidate();
+                RestoreToolCursor();
+                return;
+            }
             if (transformHandle is not null && e.Button == MouseButtons.Left)
             {
                 UpdateTransformBounds(GetTransformHandlePoint(e.Location));
@@ -7714,6 +9034,12 @@ public partial class Form1 : Form
             }
             if (IsTransforming)
                 return;
+            if (e.Button == MouseButtons.Right && rightErasing)
+            {
+                rightErasing = false;
+                FinishStroke();
+                return;
+            }
             if (panning && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Middle))
             {
                 panning = false;
@@ -7757,6 +9083,13 @@ public partial class Form1 : Form
                 FinishStroke();
             if (transformHandle is not null && !Capture)
                 transformHandle = null;
+            if (canvasResizeHandle is not null && !Capture)
+            {
+                canvasResizeHandle = null;
+                canvasResizePreviewActive = true;
+                Invalidate();
+                RestoreToolCursor();
+            }
             if (panning && !Capture)
             {
                 panning = false;
@@ -7781,6 +9114,7 @@ public partial class Form1 : Form
                     redoEntry.Dispose();
                 selectionMask?.Dispose();
                 selectionMask = null;
+                SetLayerEffectPreview(null, null);
                 movingPreview?.Dispose();
                 movingPreview = null;
                 ClearTransformState(restoreCursor: false);
@@ -7910,6 +9244,7 @@ public partial class Form1 : Form
                 return;
             }
             drawing = false;
+            rightErasing = false;
             previous = null;
             pencilStrokeStart = null;
             Capture = false;

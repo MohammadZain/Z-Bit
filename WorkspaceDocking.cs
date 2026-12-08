@@ -19,8 +19,10 @@ internal sealed record WorkspacePanelPreference(
 
 internal sealed record WindowPreference(Rectangle Bounds, bool Maximized);
 
+internal sealed record WorkspaceColorPreferences(int ForegroundArgb, int BackgroundArgb);
+
 internal sealed record WorkspacePreferences(int Version, List<WorkspacePanelPreference> Panels,
-    WindowPreference? Window = null);
+    WindowPreference? Window = null, WorkspaceColorPreferences? Colors = null);
 
 internal sealed class WorkspacePreferencesStore(string path)
 {
@@ -45,7 +47,7 @@ internal sealed class WorkspacePreferencesStore(string path)
             WorkspacePreferences preferences = JsonSerializer.Deserialize<WorkspacePreferences>(stream)
                 ?? throw new InvalidDataException("The workspace preferences file is empty or invalid.");
             var ids = new HashSet<string>(StringComparer.Ordinal);
-            if (preferences.Version is not (1 or 2) || preferences.Panels is null)
+            if (preferences.Version is not (1 or 2 or 3) || preferences.Panels is null)
                 throw new InvalidDataException("The workspace preferences format is not supported.");
             foreach (WorkspacePanelPreference preference in preferences.Panels)
             {
@@ -438,7 +440,7 @@ internal sealed class WorkspaceDockManager : IDisposable
     {
         if (disposed && userInitiated)
             return;
-        persist(new WorkspacePreferences(2, panelOrder.Select(ToPreference).ToList()), userInitiated);
+        persist(new WorkspacePreferences(3, panelOrder.Select(ToPreference).ToList()), userInitiated);
     }
 
     private WorkspacePanelPreference ToPreference(PanelState state) => new(
